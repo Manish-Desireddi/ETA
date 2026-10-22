@@ -1,0 +1,117 @@
+"""
+Pydantic v2 Request & Response Schemas for CascadeETA Simulation Backend.
+"""
+
+from typing import List, Optional, Dict, Any
+from pydantic import BaseModel, Field
+
+
+class ShipmentSummary(BaseModel):
+    shipment_id: str
+    carrier_id: str
+    route_id: str
+    origin_node: str
+    destination_node: str
+    status: str
+    scheduled_departure_ts: str
+    scheduled_arrival_ts: str
+    total_scheduled_duration_hours: float
+    total_actual_duration_hours: float
+    total_delay_hours: float
+    sla_target_hours: float
+    sla_breached: bool
+    risk_tier: str # 'NO RISK', 'LOW', 'ELEVATED', 'CRITICAL'
+    current_stage_sequence: int
+    total_stages: int = Field(default=5, description="Total stage count for this multi-leg journey")
+
+
+class StageDetail(BaseModel):
+    stage_id: str
+    stage_sequence: int
+    stage_name: str
+    stage_type: str # 'TRANSIT' or 'DWELL'
+    from_node: str
+    to_node: str
+    scheduled_start_ts: str
+    scheduled_end_ts: str
+    actual_start_ts: str
+    actual_end_ts: str
+    scheduled_duration_hours: float
+    actual_duration_hours: float
+    duration_residual_hours: float
+    accumulated_delay_hours: float
+    delay_velocity_hours: float
+    alpha_k: float
+    is_imputed_flag: bool
+    status: str # 'COMPLETED', 'CURRENT', 'PREDICTED'
+    predicted_residual_p10: Optional[float] = None
+    predicted_residual_p50: Optional[float] = None
+    predicted_residual_p90: Optional[float] = None
+
+
+class StageCascadeResponse(BaseModel):
+    shipment: ShipmentSummary
+    stages: List[StageDetail]
+    inspection_stage: int
+    total_stages: Optional[int] = Field(default=5, description="Total stage count across the multi-stage journey")
+    p10_eta_ts: str
+    p50_eta_ts: str
+    p90_eta_ts: str
+    p10_total_delay_hours: float
+    p50_total_delay_hours: float
+    p90_total_delay_hours: float
+    sla_breach_probability: float
+    risk_tier: str
+
+
+class CounterfactualSimulationRequest(BaseModel):
+    downstream_port_congestion_multiplier: float = Field(
+        1.0, ge=0.1, le=5.0, description="Multiplier on downstream node queue density"
+    )
+    customs_dwell_offset_hours: float = Field(
+        0.0, ge=-10.0, le=48.0, description="Additive offset in hours to intermediate inspection/customs dwell"
+    )
+    transit_speed_multiplier: float = Field(
+        1.0, ge=0.2, le=2.5, description="Transit linehaul speed multiplier (higher speed decreases transit duration)"
+    )
+    target_stage_seq: Optional[int] = Field(
+        None, ge=1, description="Target stage sequence for simulated TreeSHAP attribution"
+    )
+
+
+class CounterfactualSimulationResponse(BaseModel):
+    shipment_id: str
+    inspection_stage: Optional[int] = None
+    baseline_p50_eta_ts: str
+    baseline_p50_delay_hours: float
+    baseline_sla_breach_probability: float
+    baseline_breach_probability: Optional[float] = None
+    simulated_p10_eta_ts: str
+    simulated_p50_eta_ts: str
+    simulated_p90_eta_ts: str
+    simulated_p50_delay_hours: float
+    simulated_sla_breach_probability: float
+    simulated_breach_probability: Optional[float] = None
+    delta_delay_hours: float
+    delta_breach_probability: float
+    simulated_stages: List[StageDetail]
+    simulated_risk_tier: Optional[str] = "LOW"
+    simulated_shap_explanation: Optional["ShapAttributionBreakdown"] = None
+
+
+class ShapFeatureContribution(BaseModel):
+    feature_name: str
+    shap_value_hours: float
+
+
+class ShapAttributionBreakdown(BaseModel):
+    shipment_id: str
+    stage_sequence: int
+    base_value_hours: float
+    predicted_residual_hours: float
+    realized_residual_hours: Optional[float] = None
+    upstream_inherited_delay_hours: float
+    hub_congestion_hours: float
+    customs_cutoff_hours: float
+    route_resistance_hours: float
+    top_features: List[ShapFeatureContribution]

@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+:root {
+  /* Surface Tokens (Architectural Monochrome - Zinc Dark Mode) */
+  --surface-base: #09090b;
+  --surface-header: #121215;
+  --surface-card: #18181b;
+  --surface-subtle: #27272a;
+  --surface-hover: #3f3f46;
+
+  /* Border Tokens */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: #27272a;
+  --border-focus: #e4e4e7;
+
+  /* Text & Icon Tokens (WCAG AAA Contrast) */
+  --text-primary: #fafafa;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  /* Monochromatic Accent Tokens */
+  --accent-primary: #ffffff;
+  --accent-subtle: #27272a;
+
+  /* Precision Semantic Risk Tokens */
+  --risk-none: #34d399;
+  --risk-none-bg: rgba(52, 211, 153, 0.12);
+  --risk-none-border: rgba(52, 211, 153, 0.25);
+  --risk-low: #10b981;
+  --risk-low-bg: rgba(16, 185, 129, 0.12);
+  --risk-low-border: rgba(16, 185, 129, 0.25);
+  --risk-elevated: #f59e0b;
+  --risk-elevated-bg: rgba(245, 158, 11, 0.12);
+  --risk-elevated-border: rgba(245, 158, 11, 0.25);
+  --risk-critical: #f43f5e;
+  --risk-critical-bg: rgba(244, 63, 94, 0.12);
+  --risk-critical-border: rgba(244, 63, 94, 0.25);
+}
+
+[data-theme="light"] {
+  /* Surface Tokens (Architectural Monochrome - Stone/White Light Mode) */
+  --surface-base: #f4f4f5;
+  --surface-header: #ffffff;
+  --surface-card: #ffffff;
+  --surface-subtle: #e4e4e7;
+  --surface-hover: #d4d4d8;
+
+  /* Border Tokens */
+  --border-subtle: rgba(0, 0, 0, 0.08);
+  --border-default: #d4d4d8;
+  --border-focus: #18181b;
+
+  /* Text & Icon Tokens (WCAG AAA Contrast >= 7:1) */
+  --text-primary: #09090b;
+  --text-secondary: #3f3f46;
+  --text-muted: #71717a;
+
+  /* Monochromatic Accent Tokens */
+  --accent-primary: #09090b;
+  --accent-subtle: #f4f4f5;
+
+  /* Precision Semantic Risk Tokens (WCAG AAA >= 7:1) */
+  --risk-none: #047857;
+  --risk-none-bg: #ecfdf5;
+  --risk-none-border: #6ee7b7;
+  --risk-low: #059669;
+  --risk-low-bg: #ecfdf5;
+  --risk-low-border: #a7f3d0;
+  --risk-elevated: #b45309;
+  --risk-elevated-bg: #fffbeb;
+  --risk-elevated-border: #fde68a;
+  --risk-critical: #be123c;
+  --risk-critical-bg: #fff1f2;
+  --risk-critical-border: #fecdd3;
+}
+
+body {
+  background-color: var(--surface-base);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  overflow-x: hidden;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+/* Cross-browser scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-default) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-default);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Accessible focus ring */
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* Reduced motion preference */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

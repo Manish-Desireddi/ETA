@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Data & Database
+data/raw/
+*.duckdb.wal
+
+# Node & Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# Agent Artifacts
+.agents/
+
+# Environment
+.env.local

@@ -1,0 +1,140 @@
+{
+  "dataset_metadata": {
+    "n_train_shipments": 200,
+    "n_test_shipments": 50,
+    "n_train_records": 1254,
+    "n_test_records": 322,
+    "autocorrelations": {
+      "stage_1_to_2": 0.8587594729165718,
+      "stage_2_to_3": 0.963792518861437,
+      "stage_3_to_4": 0.9686915446734308,
+      "stage_4_to_5": 0.8948598997352395,
+      "stage_5_to_6": 0.9828264242696355,
+      "stage_6_to_7": 0.9740229384073276,
+      "stage_7_to_8": 0.998171376552972,
+      "stage_8_to_9": 0.8958510904459678,
+      "stage_9_to_10": 0.0,
+      "stage_10_to_11": 0.0,
+      "stage_11_to_12": 0.0,
+      "stage_12_to_13": 0.0,
+      "stage_13_to_14": 0.0,
+      "stage_14_to_15": 0.0
+    }
+  },
+  "horizons": {
+    "horizon_stage_1": {
+      "baseline_1_heuristic": {
+        "mae": 3.603,
+        "rmse": 4.669,
+        "asymmetric_cost": 5.088
+      },
+      "baseline_2_monolithic": {
+        "mae": 1.95,
+        "rmse": 2.683,
+        "asymmetric_cost": 2.555
+      },
+      "chained_stage_cascade": {
+        "mae": 1.318,
+        "rmse": 2.027,
+        "pinball_loss_p10": 0.327,
+        "pinball_loss_p50": 0.659,
+        "pinball_loss_p90": 0.4,
+        "interval_coverage_80": 0.88,
+        "asymmetric_cost": 1.92
+      },
+      "sla_breach_classifier": {
+        "roc_auc": 0.991,
+        "pr_auc": 0.983,
+        "f1_score": 0.85,
+        "brier_score": 0.09
+      }
+    },
+    "horizon_stage_2": {
+      "baseline_1_heuristic": {
+        "mae": 2.991,
+        "rmse": 4.05,
+        "asymmetric_cost": 4.277
+      },
+      "baseline_2_monolithic": {
+        "mae": 1.867,
+        "rmse": 2.652,
+        "asymmetric_cost": 2.473
+      },
+      "chained_stage_cascade": {
+        "mae": 1.237,
+        "rmse": 1.859,
+        "pinball_loss_p10": 0.278,
+        "pinball_loss_p50": 0.619,
+        "pinball_loss_p90": 0.319,
+        "interval_coverage_80": 0.88,
+        "asymmetric_cost": 1.782
+      },
+      "sla_breach_classifier": {
+        "roc_auc": 0.979,
+        "pr_auc": 0.959,
+        "f1_score": 0.85,
+        "brier_score": 0.087
+      }
+    },
+    "horizon_stage_3": {
+      "baseline_1_heuristic": {
+        "mae": 2.334,
+        "rmse": 3.199,
+        "asymmetric_cost": 3.282
+      },
+      "baseline_2_monolithic": {
+        "mae": 1.728,
+        "rmse": 2.296,
+        "asymmetric_cost": 2.172
+      },
+      "chained_stage_cascade": {
+        "mae": 0.946,
+        "rmse": 1.525,
+        "pinball_loss_p10": 0.215,
+        "pinball_loss_p50": 0.473,
+        "pinball_loss_p90": 0.227,
+        "interval_coverage_80": 0.86,
+        "asymmetric_cost": 1.338
+      },
+      "sla_breach_classifier": {
+        "roc_auc": 0.984,
+        "pr_auc": 0.971,
+        "f1_score": 0.829,
+        "brier_score": 0.08
+      }
+    },
+    "horizon_stage_4": {
+      "baseline_1_heuristic": {
+        "mae": 2.097,
+        "rmse": 2.962,
+        "asymmetric_cost": 2.986
+      },
+      "baseline_2_monolithic": {
+        "mae": 1.683,
+        "rmse": 2.239,
+        "asymmetric_cost": 2.113
+      },
+      "chained_stage_cascade": {
+        "mae": 0.964,
+        "rmse": 1.515,
+        "pinball_loss_p10": 0.21,
+        "pinball_loss_p50": 0.482,
+        "pinball_loss_p90": 0.236,
+        "interval_coverage_80": 0.7,
+        "asymmetric_cost": 1.341
+      },
+      "sla_breach_classifier": {
+        "roc_auc": 0.971,
+        "pr_auc": 0.948,
+        "f1_score": 0.821,
+        "brier_score": 0.09
+      }
+    }
+  },
+  "overall_sla_breach_classifier": {
+    "roc_auc": 0.984,
+    "pr_auc": 0.969,
+    "f1_score": 0.843,
+    "brier_score": 0.086
+  }
+}
