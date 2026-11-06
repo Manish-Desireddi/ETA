@@ -1,12 +1,3 @@
----
-title: CascadeETA
-colorFrom: gray
-colorTo: indigo
-sdk: docker
-app_port: 7860
-pinned: false
----
-
 # CascadeETA: Non-Linear Delay Propagation & Uncertainty Quantification in Multi-Stage Freight Networks
 
 **Author:** Manish Kumar Desireddi  
@@ -167,7 +158,7 @@ Benchmarked across 250 authentic multi-stage journeys (1,576 discrete stages; 20
 ### 5.2 Environment Setup
 ```bash
 # Clone the repository
-git clone https://github.com/manishkumar/cascade-eta.git
+git clone https://github.com/Manish-Desireddi/cascade-eta.git
 cd cascade-eta
 
 # Create and activate Python virtual environment
