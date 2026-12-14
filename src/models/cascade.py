@@ -300,6 +300,7 @@ class ChainedStageCascadeRegressor:
             for st in stages_meta:
                 meta_by_k[int(st["stage_sequence"])] = st
 
+        scenario_shift = 0.0
         # Current accumulated delay & timestamp from latest completed stage
         if simulated_completed:
             current_delay = float(simulated_completed[-1]["accumulated_delay_hours"])
@@ -354,32 +355,48 @@ class ChainedStageCascadeRegressor:
             )
             captured = dict(feat_dict) if capture_features else None
 
-            # Apply slider perturbations natively into feature vector before model evaluation
-            if abs(congestion_mult - 1.0) > 1e-4:
-                feat_dict["node_arrival_density_24h"] *= congestion_mult
-                feat_dict["queue_utilization_ratio"] = min(0.95, feat_dict["queue_utilization_ratio"] * congestion_mult)
-                feat_dict["congestion_x_baseline_dwell"] = feat_dict["node_arrival_density_24h"] * sched_dur
+            def _perturbed_row(cm: float) -> np.ndarray:
+                f = dict(feat_dict)
+                if abs(cm - 1.0) > 1e-4:
+                    f["node_arrival_density_24h"] *= cm
+                    f["queue_utilization_ratio"] = min(0.95, f["queue_utilization_ratio"] * cm)
+                    f["congestion_x_baseline_dwell"] = f["node_arrival_density_24h"] * sched_dur
 
-            if stage_type == "TRANSIT" and abs(speed_mult - 1.0) > 1e-4:
-                feat_dict["corridor_detour_index"] = max(0.5, feat_dict["corridor_detour_index"] * (1.0 / max(0.25, speed_mult)))
-                feat_dict["delay_velocity"] = feat_dict["delay_velocity"] / max(0.25, speed_mult)
+                if stage_type == "TRANSIT" and abs(speed_mult - 1.0) > 1e-4:
+                    f["corridor_detour_index"] = max(0.5, f["corridor_detour_index"] * (1.0 / max(0.25, speed_mult)))
+                    f["delay_velocity"] = f["delay_velocity"] / max(0.25, speed_mult)
 
-            if stage_type == "DWELL" and abs(dwell_offset_hrs) > 1e-4:
-                feat_dict["upstream_dwell_zscore"] += dwell_offset_hrs / max(0.5, sched_dur)
-                feat_dict["congestion_x_baseline_dwell"] = feat_dict["node_arrival_density_24h"] * max(0.5, sched_dur + dwell_offset_hrs)
-                feat_dict["hours_until_next_cutoff"] = max(0.0, feat_dict["hours_until_next_cutoff"] - max(0.0, dwell_offset_hrs))
+                if stage_type == "DWELL" and abs(dwell_offset_hrs) > 1e-4:
+                    f["upstream_dwell_zscore"] += dwell_offset_hrs / max(0.5, sched_dur)
+                    f["congestion_x_baseline_dwell"] = f["node_arrival_density_24h"] * max(0.5, sched_dur + dwell_offset_hrs)
+                    f["hours_until_next_cutoff"] = max(0.0, f["hours_until_next_cutoff"] - max(0.0, dwell_offset_hrs))
 
-            if abs(speed_mult - 1.0) > 1e-4 or abs(dwell_offset_hrs) > 1e-4:
-                slack_adj = current_delay / max(1.0, float(shipment.get("total_scheduled_duration_hours", 20.0)))
-                feat_dict["remaining_schedule_slack_ratio"] = max(-1.0, min(1.0, feat_dict["remaining_schedule_slack_ratio"] - slack_adj))
-
-            X = np.array([[feat_dict[col] for col in self.feature_columns]])
+                if abs(scenario_shift) > 1e-6:
+                    # Slack only erodes by the delay the scenario itself added upstream.
+                    slack_adj = scenario_shift / max(1.0, float(shipment.get("total_scheduled_duration_hours", 20.0)))
+                    f["remaining_schedule_slack_ratio"] = max(-1.0, min(1.0, f["remaining_schedule_slack_ratio"] - slack_adj))
+                return np.array([[f[col] for col in self.feature_columns]])
 
             # 2. Predict base quantiles
-            p10, p50, p90 = self.predict_stage(k, X)
-            p10_base = float(p10[0])
-            p50_base = float(p50[0])
-            p90_base = float(p90[0])
+            if abs(congestion_mult - 1.0) > 1e-4:
+                # Trees respond to the congestion features non-monotonically, so a raw point
+                # prediction can show more congestion lowering delay. The effect is taken as the
+                # running extremum of the response along the 1 -> congestion_mult path, which is
+                # monotone in the slider by construction.
+                grid = np.linspace(1.0, congestion_mult, max(2, int(abs(congestion_mult - 1.0) / 0.1) + 1))
+                X_grid = np.vstack([_perturbed_row(float(m)) for m in grid])
+                g10, g50, g90 = self.predict_stage(k, X_grid)
+                d50 = g50 - g50[0]
+                env = np.maximum.accumulate(d50) if congestion_mult > 1.0 else np.minimum.accumulate(d50)
+                shift = float(env[-1] - d50[-1])
+                p10_base = float(g10[-1]) + shift
+                p50_base = float(g50[-1]) + shift
+                p90_base = float(g90[-1]) + shift
+            else:
+                p10, p50, p90 = self.predict_stage(k, _perturbed_row(1.0))
+                p10_base = float(p10[0])
+                p50_base = float(p50[0])
+                p90_base = float(p90[0])
 
             p50_res = p50_base
             # Apply linehaul velocity multiplier to transit stages
@@ -388,6 +405,13 @@ class ChainedStageCascadeRegressor:
             # Apply dwell offset hours to dwell stages
             elif stage_type == "DWELL" and abs(dwell_offset_hrs) > 1e-4:
                 p50_res += dwell_offset_hrs
+
+            # Duration floor: keep the accumulated delay consistent with the clamped stage duration.
+            p50_res = max(p50_res, 0.2 - sched_dur)
+
+            if abs(congestion_mult - 1.0) > 1e-4 or abs(speed_mult - 1.0) > 1e-4 or abs(dwell_offset_hrs) > 1e-4:
+                _, neutral_p50, _ = self.predict_stage(k, np.array([[feat_dict[col] for col in self.feature_columns]]))
+                scenario_shift += p50_res - float(neutral_p50[0])
 
             # Quantile dispersion scales organically under disruption stress
             if abs(congestion_mult - 1.0) > 1e-4 or abs(speed_mult - 1.0) > 1e-4 or abs(dwell_offset_hrs) > 1e-4:

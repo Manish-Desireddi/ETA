@@ -669,3 +669,35 @@ def test_stage_cascade_quantile_total_delay_bounds(client):
         assert isinstance(p90, (int, float))
         assert p10 <= p50 + 1e-4, f"Quantile crossing p10 ({p10}) > p50 ({p50}) for {s_id}"
         assert p50 <= p90 + 1e-4, f"Quantile crossing p50 ({p50}) > p90 ({p90}) for {s_id}"
+
+@pytest.mark.parametrize("field,values,sign", [
+    ("downstream_port_congestion_multiplier", [0.5, 1.0, 1.5, 2.5, 5.0], 1),
+    ("customs_dwell_offset_hours", [0.0, 6.0, 24.0], 1),
+    ("transit_speed_multiplier", [0.5, 1.0, 1.5], -1),
+])
+def test_simulator_is_monotone_in_each_slider(client, field, values, sign):
+    # Median delay and breach risk must not move against the direction of the stress.
+    ids = [s["shipment_id"] for s in client.get("/api/shipments?status=IN_TRANSIT&limit=8").json()]
+    assert ids
+    for s_id in ids:
+        delays, probs = [], []
+        for v in values:
+            r = client.post(f"/api/shipments/{s_id}/simulate", json={field: v})
+            assert r.status_code == 200
+            body = r.json()
+            delays.append(body["simulated_p50_delay_hours"])
+            probs.append(body["simulated_sla_breach_probability"])
+            assert body["simulated_p10_eta_ts"] <= body["simulated_p50_eta_ts"] <= body["simulated_p90_eta_ts"]
+        for a, b in zip(delays, delays[1:]):
+            assert sign * (b - a) >= -0.15, (s_id, field, delays)
+        for a, b in zip(probs, probs[1:]):
+            assert sign * (b - a) >= -0.005, (s_id, field, probs)
+
+
+def test_dwell_reduction_cannot_exceed_scheduled_dwell(client):
+    s_id = client.get("/api/shipments?status=IN_TRANSIT&limit=1").json()[0]["shipment_id"]
+    body = client.post(f"/api/shipments/{s_id}/simulate", json={"customs_dwell_offset_hours": -10.0}).json()
+    for st in body["simulated_stages"]:
+        if st["status"] == "PREDICTED":
+            assert st["actual_duration_hours"] >= 0.19
+            assert st["duration_residual_hours"] >= 0.19 - st["scheduled_duration_hours"] - 0.01

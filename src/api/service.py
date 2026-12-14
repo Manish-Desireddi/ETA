@@ -693,26 +693,7 @@ class CascadeETAMLService:
             target_stage_sched_duration=eval_sched_dur,
             stage_type=eval_stage_type
         )
-        if abs(congestion_mult - 1.0) > 1e-4:
-            sim_clf_feat["node_arrival_density_24h"] *= congestion_mult
-            sim_clf_feat["queue_utilization_ratio"] = min(0.95, sim_clf_feat["queue_utilization_ratio"] * congestion_mult)
-            sim_clf_feat["congestion_x_baseline_dwell"] = sim_clf_feat["node_arrival_density_24h"] * eval_sched_dur
-
-        if eval_stage_type == "TRANSIT" and abs(speed_mult - 1.0) > 1e-4:
-            sim_clf_feat["corridor_detour_index"] = max(0.5, sim_clf_feat["corridor_detour_index"] * (1.0 / max(0.25, speed_mult)))
-            sim_clf_feat["delay_velocity"] = sim_clf_feat["delay_velocity"] / max(0.25, speed_mult)
-
-        if eval_stage_type == "DWELL" and abs(dwell_offset_hrs) > 1e-4:
-            sim_clf_feat["upstream_dwell_zscore"] += dwell_offset_hrs / max(0.5, eval_sched_dur)
-            sim_clf_feat["congestion_x_baseline_dwell"] = sim_clf_feat["node_arrival_density_24h"] * max(0.5, eval_sched_dur + dwell_offset_hrs)
-            sim_clf_feat["hours_until_next_cutoff"] = max(0.0, sim_clf_feat["hours_until_next_cutoff"] - max(0.0, dwell_offset_hrs))
-
         sla_allowance = max(0.5, float(shipment["sla_target_hours"]) - float(shipment["total_scheduled_duration_hours"]))
-
-        if abs(speed_mult - 1.0) > 1e-4 or abs(dwell_offset_hrs) > 1e-4 or abs(congestion_mult - 1.0) > 1e-4:
-            slack_adj = sim_p50_total_delay / max(1.0, float(shipment.get("total_scheduled_duration_hours", 20.0)))
-            sim_clf_feat["remaining_schedule_slack_ratio"] = max(-1.0, min(1.0, sim_clf_feat["remaining_schedule_slack_ratio"] - slack_adj))
-            sim_clf_feat["delay_to_sla_ratio"] = float(sim_p50_total_delay / max(0.5, sla_allowance))
 
         X_sim_clf = np.array([[sim_clf_feat[col] for col in FEATURE_COLUMNS]])
         sim_clf_prob = float(self.classifier.predict_proba(X_sim_clf)[0])
@@ -726,11 +707,34 @@ class CascadeETAMLService:
             delta_delay = 0.0
             delta_breach = 0.0
         else:
+            # Scenario stress widens the displayed P10-P90 band, but breach risk is scored on the
+            # baseline band shifted by the median change: widening would lower risk once the
+            # median already exceeds the SLA allowance. The classifier input is left unperturbed
+            # for the same reason; the scenario acts through the cascade delay.
+            median_shift = sim_p50_total_delay - baseline_cascade["p50_total_delay_hours"]
             sim_breach_prob, sim_risk_tier = self._compute_breach_prob_and_tier(
-                sim_p10_total_delay, sim_p50_total_delay, sim_p90_total_delay, sla_allowance, sim_clf_prob
+                baseline_cascade["p10_total_delay_hours"] + median_shift,
+                sim_p50_total_delay,
+                baseline_cascade["p90_total_delay_hours"] + median_shift,
+                sla_allowance,
+                sim_clf_prob,
             )
             delta_delay = round(sim_p50_total_delay - baseline_cascade["p50_total_delay_hours"], 2)
-            delta_breach = round(sim_breach_prob - baseline_cascade["sla_breach_probability"], 3)
+            # Breach risk must move with the median delay. Widening the interval under stress
+            # (and classifier noise) can otherwise push it the other way, e.g. more congestion
+            # lowering risk once the median already exceeds the SLA allowance.
+            base_prob = float(baseline_cascade["sla_breach_probability"])
+            base_tier = baseline_cascade.get("risk_tier", "LOW")
+            if delta_delay >= 0 and sim_breach_prob < base_prob:
+                sim_breach_prob = base_prob
+            elif delta_delay < 0 and sim_breach_prob > base_prob:
+                sim_breach_prob = base_prob
+            tier_rank = {"NO RISK": 0, "LOW": 1, "ELEVATED": 2, "CRITICAL": 3}
+            if tier_rank.get(sim_risk_tier, 1) < tier_rank.get(base_tier, 1) and delta_delay >= 0:
+                sim_risk_tier = base_tier
+            elif tier_rank.get(sim_risk_tier, 1) > tier_rank.get(base_tier, 1) and delta_delay < 0:
+                sim_risk_tier = base_tier
+            delta_breach = round(sim_breach_prob - base_prob, 3)
 
         # Compute simulated TreeSHAP explanation for active inspection stage / target stage
         simulated_shap = None
