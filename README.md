@@ -233,7 +233,7 @@ Open `http://localhost:3000` to interact with the CascadeETA Control Plane (Next
 
 ### 5.6 Automated Test Suite
 ```bash
-# Run pytest verification suite (49 tests)
+# Run pytest verification suite (53 tests)
 python -m pytest tests/ -v
 ```
 
