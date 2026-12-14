@@ -97,7 +97,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
   const activeData = cascadeData || data || null;
   if (isLoading && !activeData) {
     return (
-      <div className="flex flex-col items-center justify-center h-full bg-[var(--surface-card)] border border-[var(--border-default)] rounded-xl p-8 text-[var(--text-muted)] gap-3 shadow-xl">
+      <div className="flex flex-col items-center justify-center h-full bg-[var(--surface-base)] p-8 text-[var(--text-muted)] gap-3">
         <div className="w-7 h-7 border-2 border-[var(--text-primary)] border-t-transparent rounded-full animate-spin" />
         <span className="text-xs font-mono">Rolling out stage-cascade dynamic projections...</span>
       </div>
@@ -106,7 +106,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
 
   if (!activeData) {
     return (
-      <div className="flex flex-col items-center justify-center h-full bg-[var(--surface-card)] border border-[var(--border-default)] rounded-xl p-8 text-[var(--text-muted)] text-center shadow-xl">
+      <div className="flex flex-col items-center justify-center h-full bg-[var(--surface-base)] p-8 text-[var(--text-muted)] text-center">
         <Layers className="w-10 h-10 mb-3 text-[var(--text-muted)]" aria-hidden="true" />
         <span className="text-sm font-semibold text-[var(--text-secondary)]">No Shipment Selected</span>
         <span className="text-xs text-[var(--text-muted)] mt-1 max-w-sm">
@@ -137,7 +137,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
   return (
     <section
       aria-label="Stage Cascade Timeline and DAG"
-      className={`flex flex-col h-full min-h-0 bg-[var(--surface-card)] border border-[var(--border-default)] rounded-xl overflow-hidden shadow-xl relative transition-opacity duration-200 ${
+      className={`flex flex-col h-full min-h-0 bg-[var(--surface-base)] overflow-hidden relative transition-opacity duration-200 ${
         isLoading ? "opacity-60 pointer-events-none" : "opacity-100"
       }`}
     >
