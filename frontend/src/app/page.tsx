@@ -438,7 +438,6 @@ export default function DashboardPage() {
     loadCascade();
   }, [selectedShipmentId, selectedStageSeq, inspectionHorizon, loadCascade]);
 
-  const breachProb = cascadeData?.sla_breach_probability ?? 0;
   const selectedShipment = useMemo(() => {
     return shipments.find((s) => s.shipment_id === selectedShipmentId);
   }, [shipments, selectedShipmentId]);
@@ -460,9 +459,9 @@ export default function DashboardPage() {
             <Waypoints className="w-4 h-4" aria-hidden="true" />
           </div>
           <div>
-            <h1 className="text-sm font-bold tracking-tight text-[var(--text-primary)] flex items-center gap-2">
+            <h1 className="text-sm font-bold tracking-tight text-[var(--text-primary)] flex items-center gap-2 whitespace-nowrap">
               CASCADE-ETA
-              <span className="hidden sm:inline-block text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-[var(--surface-subtle)] text-[var(--text-primary)] border border-[var(--border-default)] font-medium">
+              <span className="hidden 2xl:inline-block text-xs font-mono uppercase px-2 py-0.5 rounded bg-[var(--surface-subtle)] text-[var(--text-primary)] border border-[var(--border-default)] font-medium">
                 Multi-Stage Delay Propagation Engine
               </span>
             </h1>
@@ -470,7 +469,7 @@ export default function DashboardPage() {
         </div>
 
         {/* Global Operational Metrics & Theme Toggle */}
-        <div className="flex items-center gap-3 sm:gap-4 text-xs font-mono">
+        <div className="flex items-center gap-3 sm:gap-4 text-xs font-mono whitespace-nowrap">
           <div className="hidden md:flex items-center gap-2">
             <span
               className={`w-2 h-2 rounded-full ${
@@ -478,34 +477,34 @@ export default function DashboardPage() {
               }`}
               aria-hidden="true"
             />
-            <span className="text-[var(--text-muted)]">
+            <span className="text-[var(--text-muted)]" title="LightGBM quantile cascade">
               Cascade ML:{" "}
               <strong
                 className={`${
                   isBackendOnline ? "text-[var(--risk-low)]" : "text-[var(--risk-critical)]"
                 } font-semibold`}
               >
-                {isBackendOnline ? "Online (LightGBM Quantiles)" : "Offline (Telemetry Disconnected)"}
+                {isBackendOnline ? "Online" : "Offline"}
               </strong>
             </span>
           </div>
 
-          <div className="hidden xl:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3">
+          <div className="hidden 2xl:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3">
             <Database className="w-3.5 h-3.5 text-[var(--text-primary)]" aria-hidden="true" />
             <span>
               DuckDB:{" "}
               <strong className="text-[var(--text-primary)]">
                 {healthData
-                  ? `${healthData.total_shipments.toLocaleString()} Journeys / ${healthData.total_stages.toLocaleString()} Stages`
-                  : "Telemetry Disconnected"}
+                  ? `${healthData.total_shipments.toLocaleString()} journeys · ${healthData.total_stages.toLocaleString()} stages`
+                  : "Disconnected"}
               </strong>
             </span>
           </div>
 
-          <div className="hidden lg:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3">
+          <div className="hidden xl:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3" title="Platt-calibrated SLA breach classifier (lower Brier is better)">
             <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-primary)]" aria-hidden="true" />
             <span>
-              Platt-Calibrated SLA Classifier:{" "}
+              SLA model:{" "}
               <strong className="text-[var(--text-primary)]">
                 {healthData ? `Brier ${healthData.brier_score.toFixed(3)}` : "Disconnected"}
               </strong>
@@ -542,32 +541,20 @@ export default function DashboardPage() {
         </div>
       </header>
 
-      {/* Ambient Telemetry Accent Line */}
-      <div
-        className={`h-[2px] w-full transition-colors duration-500 ${
-          breachProb > 0.6
-            ? "bg-[var(--risk-critical)] shadow-sm"
-            : breachProb > 0.25
-            ? "bg-[var(--risk-elevated)] shadow-sm"
-            : "bg-[var(--risk-low)] shadow-sm"
-        }`}
-        aria-hidden="true"
-      />
-
       {/* Dynamic Operational Breadcrumbs */}
-      <div className="px-4 sm:px-6 py-1.5 bg-[var(--surface-header)] border-b border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-muted)] flex items-center gap-1.5 overflow-x-auto shrink-0">
-        <span className="text-[var(--text-secondary)]">Workspace</span>
-        <span>/</span>
-        <span className="text-[var(--text-secondary)]">Corridors</span>
-        <span>/</span>
-        <span className="text-[var(--text-primary)] font-semibold">
+      <div className="px-4 sm:px-6 py-1.5 bg-[var(--surface-header)] border-b border-[var(--border-subtle)] text-xs font-mono text-[var(--text-muted)] flex items-center gap-1.5 overflow-x-auto whitespace-nowrap shrink-0">
+        <span className="hidden sm:inline text-[var(--text-secondary)]">Workspace</span>
+        <span className="hidden sm:inline">/</span>
+        <span className="hidden sm:inline text-[var(--text-secondary)]">Corridors</span>
+        <span className="hidden sm:inline">/</span>
+        <span className="hidden sm:inline text-[var(--text-primary)] font-semibold">
           {cascadeData?.shipment?.route_id
             ? formatCorridorName(cascadeData.shipment.route_id)
             : selectedShipment?.route_id
             ? formatCorridorName(selectedShipment.route_id)
             : "Corridor Transit"}
         </span>
-        <span>/</span>
+        <span className="hidden sm:inline">/</span>
         <span className="text-[var(--text-primary)] font-bold">
           {selectedShipmentId ? formatShipmentId(selectedShipmentId) : "Shipment"}
         </span>
@@ -693,7 +680,7 @@ export default function DashboardPage() {
             </button>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto">
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5">
             {activeRightTab === "EXPLAIN" ? (
               <ShapWaterfallPanel
                 data={simulatedShap && simulatedShap.stage_sequence === selectedStageSeq ? simulatedShap : shapData}
@@ -725,7 +712,8 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setIsMobileMenuOpen(false)}
-                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                aria-label="Close menu"
+                className="p-2 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -773,7 +761,7 @@ export default function DashboardPage() {
         <button
           type="button"
           onClick={() => setMobileTab("COHORTS")}
-          className={`flex-1 py-1.5 px-2 flex flex-col items-center gap-0.5 rounded-lg text-[10px] font-semibold transition-colors ${
+          className={`flex-1 py-1.5 px-2 flex flex-col items-center gap-0.5 rounded-lg text-xs font-semibold transition-colors ${
             mobileTab === "COHORTS"
               ? "text-[var(--text-primary)] bg-[var(--surface-subtle)]"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -785,7 +773,7 @@ export default function DashboardPage() {
         <button
           type="button"
           onClick={() => setMobileTab("CASCADE")}
-          className={`flex-1 py-1.5 px-2 flex flex-col items-center gap-0.5 rounded-lg text-[10px] font-semibold transition-colors ${
+          className={`flex-1 py-1.5 px-2 flex flex-col items-center gap-0.5 rounded-lg text-xs font-semibold transition-colors ${
             mobileTab === "CASCADE"
               ? "text-[var(--text-primary)] bg-[var(--surface-subtle)]"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -797,7 +785,7 @@ export default function DashboardPage() {
         <button
           type="button"
           onClick={() => setMobileTab("ATTRIBUTION")}
-          className={`flex-1 py-1.5 px-2 flex flex-col items-center gap-0.5 rounded-lg text-[10px] font-semibold transition-colors ${
+          className={`flex-1 py-1.5 px-2 flex flex-col items-center gap-0.5 rounded-lg text-xs font-semibold transition-colors ${
             mobileTab === "ATTRIBUTION"
               ? "text-[var(--text-primary)] bg-[var(--surface-subtle)]"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -809,22 +797,20 @@ export default function DashboardPage() {
       </nav>
 
       {/* Enterprise Compliance & Governance Footer */}
-      <footer className="hidden lg:flex h-8 border-t border-[var(--border-subtle)] bg-[var(--surface-header)] px-4 items-center justify-between text-[11px] font-mono text-[var(--text-muted)] shrink-0">
-        <div className="flex items-center gap-4">
-          <span>&copy; {new Date().getFullYear()} Developed by Manish Kumar Desireddi &bull; CascadeETA Multi-Stage Delay Propagation System</span>
-          <span className="text-[var(--border-default)]">&bull;</span>
+      <footer className="hidden lg:flex h-8 border-t border-[var(--border-subtle)] bg-[var(--surface-header)] px-4 items-center justify-between text-xs font-mono text-[var(--text-muted)] shrink-0">
+        <div className="flex items-center gap-3 whitespace-nowrap">
+          <span>&copy; {new Date().getFullYear()} Manish Kumar Desireddi</span>
           <a href="/privacy" className="hover:text-[var(--text-primary)] transition-colors underline">
-            Privacy Policy
+            Privacy
           </a>
-          <span className="text-[var(--border-default)]">&bull;</span>
           <a href="/terms" className="hover:text-[var(--text-primary)] transition-colors underline">
-            Terms of Service
+            Terms
           </a>
         </div>
-        <div className="flex items-center gap-3">
-          <span>Out-of-Time Validation</span>
-          <span className="text-[var(--border-default)]">&bull;</span>
-          <span className="text-[var(--text-primary)] font-semibold">Chained Stage-Cascade LightGBM</span>
+        <div className="flex items-center gap-2 whitespace-nowrap">
+          <span>Out-of-time validation</span>
+          <span aria-hidden="true">&bull;</span>
+          <span className="text-[var(--text-secondary)] font-semibold">Chained cascade · LightGBM</span>
         </div>
       </footer>
     </div>

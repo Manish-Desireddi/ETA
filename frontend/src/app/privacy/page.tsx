@@ -58,7 +58,7 @@ export default function PrivacyPage() {
           </p>
 
           <div className="p-4 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-default)] font-mono text-xs text-[var(--text-primary)] space-y-2">
-            <div className="text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">
+            <div className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider">
               Chronological Monotonicity Constraint
             </div>
             <div className="text-sm font-semibold tracking-wide">
@@ -82,7 +82,7 @@ export default function PrivacyPage() {
           </p>
 
           <div className="p-4 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-default)] font-mono text-xs text-[var(--text-primary)] space-y-3">
-            <div className="text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">
+            <div className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider">
               Interpolation Equation
             </div>
             <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)] overflow-x-auto py-1">

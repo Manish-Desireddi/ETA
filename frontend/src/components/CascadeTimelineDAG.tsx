@@ -13,7 +13,17 @@ import {
   SlidersHorizontal,
   Building2,
 } from "lucide-react";
-import { formatDelayHours, formatShipmentId, formatNodeName } from "../lib/formatters";
+import {
+  formatDelayHours,
+  formatShipmentId,
+  formatNodeName,
+  formatNodeCity,
+  formatCarrier,
+} from "../lib/formatters";
+
+const probColor = (p: number) =>
+  p > 0.5 ? "var(--risk-critical)" : p > 0.25 ? "var(--risk-elevated)" : "var(--risk-low)";
+const probWord = (p: number) => (p > 0.5 ? "Critical" : p > 0.25 ? "Elevated" : "Low");
 
 export interface StageDetail {
   stage_id: string;
@@ -136,107 +146,174 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
           <div className="h-full bg-[var(--text-primary)] animate-pulse w-full" />
         </div>
       )}
-      {/* Top Telemetry Header */}
-      <div className="p-3.5 border-b border-[var(--border-default)] bg-[var(--surface-subtle)] shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="text-xs font-mono font-bold text-[var(--text-primary)]">{formatShipmentId(shipment.shipment_id)}</span>
-              <span className="text-[var(--text-muted)]">/</span>
-              <span className="text-xs font-mono text-[var(--text-secondary)]">{shipment.route_id}</span>
-              <span className="text-[var(--text-muted)]">/</span>
-              <span className="text-xs font-mono font-semibold text-[var(--text-primary)]">{shipment.carrier_id}</span>
+      {/* Pinned summary: route, breach risk gauge, ETA, horizon */}
+      <div className="p-4 border-b border-[var(--border-default)] bg-[var(--surface-subtle)] shrink-0 space-y-3">
+        <div>
+          <h2
+            className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2 flex-wrap"
+            title={`${formatNodeName(shipment.origin_node)} → ${formatNodeName(shipment.destination_node)}`}
+          >
+            {formatNodeCity(shipment.origin_node)}
+            <ArrowRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+            {formatNodeCity(shipment.destination_node)}
+          </h2>
+          <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] mt-0.5">
+            <span className="font-mono font-semibold text-[var(--text-secondary)]" title={shipment.shipment_id}>
+              {formatShipmentId(shipment.shipment_id)}
+            </span>
+            <button
+              type="button"
+              onClick={() => navigator.clipboard?.writeText(shipment.shipment_id)}
+              className="px-2 min-h-8 rounded border border-[var(--border-default)] hover:bg-[var(--surface-hover)] text-xs"
+              aria-label="Copy full shipment ID"
+            >
+              Copy ID
+            </button>
+            <span aria-hidden="true">·</span>
+            <span>{formatCarrier(shipment.carrier_id)}</span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-5 gap-2">
+          <div className="col-span-3 px-3 py-2 bg-[var(--surface-base)] border border-[var(--border-default)] rounded-lg">
+            <div className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-semibold">SLA breach risk</div>
+            <div className="flex items-baseline gap-2">
+              <span className="text-3xl font-bold font-mono leading-none" style={{ color: probColor(sla_breach_probability) }}>
+                {(sla_breach_probability * 100).toFixed(sla_breach_probability >= 0.995 || sla_breach_probability < 0.1 ? 1 : 0)}%
+              </span>
+              <span className="text-xs font-semibold" style={{ color: probColor(sla_breach_probability) }}>
+                {probWord(sla_breach_probability)}
+              </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)] font-mono">
-              <span className="text-[var(--text-secondary)] font-medium" title={shipment.origin_node}>{formatNodeName(shipment.origin_node)}</span>
-              <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-              <span className="text-[var(--text-secondary)] font-medium" title={shipment.destination_node}>{formatNodeName(shipment.destination_node)}</span>
+            <div
+              className="relative h-2 mt-2 rounded-full bg-[var(--surface-subtle)] overflow-hidden"
+              role="meter"
+              aria-label="SLA breach probability"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(sla_breach_probability * 100)}
+            >
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{ width: `${Math.max(2, sla_breach_probability * 100)}%`, background: probColor(sla_breach_probability) }}
+              />
+              <span className="absolute top-0 bottom-0 left-1/4 w-px bg-[var(--border-focus)] opacity-50" aria-hidden="true" />
+              <span className="absolute top-0 bottom-0 left-1/2 w-px bg-[var(--border-focus)] opacity-50" aria-hidden="true" />
             </div>
           </div>
 
-          {/* Quantile ETA & SLA Risk KPI Badges */}
-          <div className="flex items-center gap-2">
-            <div className="px-3 py-1.5 bg-[var(--surface-base)] border border-[var(--border-default)] rounded-lg text-left">
-              <div className="text-[9px] text-[var(--text-muted)] uppercase tracking-wider font-semibold">
-                Projected P50 ETA
-              </div>
-              <div className="text-xs font-mono font-bold text-[var(--text-primary)]">{formatTimestamp(p50_eta_ts)}</div>
-              <div className="text-[10px] font-mono text-[var(--text-muted)]">
-                Cone: [{formatTimestamp(p10_eta_ts)} – {formatTimestamp(p90_eta_ts)}]
-              </div>
-            </div>
-
-            <div className="px-3 py-1.5 bg-[var(--surface-base)] border border-[var(--border-default)] rounded-lg text-left">
-              <div className="text-[9px] text-[var(--text-muted)] uppercase tracking-wider font-semibold">
-                SLA Breach Risk
-              </div>
-              <div
-                className={`text-xs font-mono font-bold ${
-                  sla_breach_probability > 0.5
-                    ? "text-[var(--risk-critical)]"
-                    : sla_breach_probability > 0.25
-                    ? "text-[var(--risk-elevated)]"
-                    : "text-[var(--risk-low)]"
-                }`}
-              >
-                {(sla_breach_probability * 100).toFixed(1)}% Prob
-              </div>
-              {(() => {
-                const p50Fmt = formatDelayHours(p50_total_delay_hours);
-                return (
-                  <div className={`text-[10px] font-mono ${p50Fmt.colorClass}`}>
-                    {p50Fmt.statusText}
-                  </div>
-                );
-              })()}
+          <div className="col-span-2 px-3 py-2 bg-[var(--surface-base)] border border-[var(--border-default)] rounded-lg">
+            <div className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-semibold">Projected arrival</div>
+            <div className="text-sm font-mono font-bold text-[var(--text-primary)]">{formatTimestamp(p50_eta_ts)}</div>
+            {(() => {
+              const p50Fmt = formatDelayHours(p50_total_delay_hours);
+              return <div className={`text-sm font-mono font-semibold ${p50Fmt.colorClass}`}>{p50Fmt.statusText}</div>;
+            })()}
+            <div className="text-xs text-[var(--text-muted)] font-mono" title="80% prediction interval (P10 to P90)">
+              {formatTimestamp(p10_eta_ts)} – {formatTimestamp(p90_eta_ts)}
             </div>
           </div>
         </div>
 
-        {/* Interactive Horizon Selector (s in 1..N-1) */}
-        <div className="pt-2.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-mono text-[var(--text-secondary)]">
-            <Crosshair className="w-3.5 h-3.5 text-[var(--text-primary)]" aria-hidden="true" />
-            <span className="font-semibold text-[var(--text-primary)]">Inspection Horizon:</span>
+        {/* Horizon selector: the forecast is re-run as if only the first N stages were known */}
+        <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+              <Crosshair className="w-3.5 h-3.5 text-[var(--text-primary)]" aria-hidden="true" />
+              <span className="font-semibold text-[var(--text-primary)]">Forecast as of end of</span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Select inspection horizon"
+              className="flex flex-wrap items-center gap-1 bg-[var(--surface-base)] p-1 rounded-lg border border-[var(--border-default)] max-w-full"
+            >
+              {(activeData.stages.length > 1 ? activeData.stages.slice(0, -1).map((s) => s.stage_sequence) : [1]).map((h) => {
+                const isActive = inspectionHorizon === h;
+                return (
+                  <button
+                    type="button"
+                    key={h}
+                    onClick={() => onHorizonChange(Math.min(h, activeData.stages.length - 1))}
+                    role="radio"
+                    aria-checked={isActive}
+                    aria-label={`Forecast as of end of stage ${h}`}
+                    className={`min-h-8 px-3 text-xs rounded font-semibold transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)] ${
+                      isActive
+                        ? "bg-[var(--accent-primary)] text-[var(--surface-base)] shadow-sm"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                    }`}
+                  >
+                    Stage {h}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div
-            role="radiogroup"
-            aria-label="Select inspection horizon"
-            className="flex flex-wrap items-center gap-1 bg-[var(--surface-base)] p-1 rounded-lg border border-[var(--border-default)] max-w-full"
-          >
-            {(activeData.stages.length > 1 ? activeData.stages.slice(0, -1).map((s) => s.stage_sequence) : [1]).map((h) => {
-              const isActive = inspectionHorizon === h;
-              return (
-                <button
-                  type="button"
-                  key={h}
-                  onClick={() => onHorizonChange(Math.min(h, activeData.stages.length - 1))}
-                  role="radio"
-                  aria-checked={isActive}
-                  aria-label={`Inspection Horizon Stage ${h}`}
-                  className={`px-2.5 py-1 text-xs font-mono rounded font-semibold transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)] ${
-                    isActive
-                      ? "bg-[var(--accent-primary)] text-[var(--surface-base)] shadow-sm"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
-                  }`}
-                >
-                  Stage {h}
-                </button>
-              );
-            })}
-          </div>
+          <p className="text-xs text-[var(--text-muted)]">
+            Stages up to {inspectionHorizon} are treated as observed; stages after it are predicted. Inspecting stage {selectedStageSeq}.
+          </p>
         </div>
       </div>
 
-      {/* Stage-by-Stage Cascade DAG Graph */}
       <div
         role="region"
         aria-label="Supply chain stage cascade directed acyclic graph"
-        className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3"
+        className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3"
       >
-        <div className="flex items-center justify-between text-xs text-[var(--text-muted)] font-semibold mb-1">
-          <span className="uppercase tracking-wider">Stage Cascade DAG</span>
-          <span className="text-[11px] font-mono">Select a stage to view TreeSHAP feature attributions</span>
+        {/* Cumulative delay timeline: where the delay builds up */}
+        {(() => {
+          const maxAbs = Math.max(1, ...stages.map((st) => Math.abs(st.accumulated_delay_hours)));
+          return (
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-base)] p-3">
+              <div className="flex items-center justify-between text-xs mb-2">
+                <span className="uppercase tracking-wider font-semibold text-[var(--text-muted)]">Cumulative delay by stage</span>
+                <span className="text-[var(--text-muted)]">solid = observed · hatched = predicted</span>
+              </div>
+              <div className="flex items-stretch gap-1.5 overflow-x-auto pb-1" role="list">
+                {stages.map((st) => {
+                  const v = st.accumulated_delay_hours;
+                  const pct = Math.max(4, (Math.abs(v) / maxAbs) * 100);
+                  const fmt = formatDelayHours(v);
+                  const predicted = st.status === "PREDICTED";
+                  const color = v > 0.05 ? "var(--risk-critical)" : v < -0.05 ? "var(--risk-low)" : "var(--text-muted)";
+                  return (
+                    <button
+                      type="button"
+                      role="listitem"
+                      key={st.stage_id}
+                      onClick={() => onSelectStage(st.stage_sequence)}
+                      aria-label={`Stage ${st.stage_sequence} cumulative delay ${fmt.formatted}, ${st.status}`}
+                      className={`flex-1 min-w-[3.25rem] flex flex-col items-center gap-1 rounded-md py-1 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)] ${
+                        selectedStageSeq === st.stage_sequence ? "bg-[var(--surface-subtle)]" : "hover:bg-[var(--surface-hover)]"
+                      }`}
+                    >
+                      <span className={`text-xs font-mono font-semibold ${fmt.colorClass}`}>{fmt.formatted}</span>
+                      <span className="relative w-full h-12 flex items-end justify-center">
+                        <span
+                          className="w-3/5 rounded-t"
+                          style={{
+                            height: `${pct}%`,
+                            background: predicted
+                              ? `repeating-linear-gradient(45deg, ${color}, ${color} 3px, transparent 3px, transparent 6px)`
+                              : color,
+                            border: predicted ? `1px dashed ${color}` : undefined,
+                          }}
+                        />
+                      </span>
+                      <span className="text-xs text-[var(--text-muted)]">S{st.stage_sequence}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
+          <span className="uppercase tracking-wider font-semibold">Stages</span>
+          <span title="α is how much upstream delay carries into a stage: below 1 it is absorbed by slack, above 1 it is amplified">
+            α = delay carry-over (&lt;1 absorbed, &gt;1 amplified)
+          </span>
         </div>
 
         {stages.map((stage, idx) => {
@@ -250,10 +327,10 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
           const alpha = isAheadOrRecovering ? Math.min(stage.alpha_k, 0.85) : stage.alpha_k;
           const alphaLabel =
             isAheadOrRecovering || alpha < 0.95
-              ? "Buffer Absorbed"
+              ? "Absorbed"
               : alpha > 1.20
-              ? "Rollover Cliff"
-              : "Linear";
+              ? "Amplified"
+              : "Passed on";
           const alphaBadgeColor =
             isAheadOrRecovering || alpha < 0.95
               ? "bg-[var(--risk-low-bg)] text-[var(--risk-low)] border-[var(--risk-low-border)]"
@@ -305,43 +382,49 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                     <div>
                       <h3 className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5 flex-wrap">
                         {stage.stage_name}
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-[var(--surface-subtle)] text-[var(--text-muted)] border border-[var(--border-subtle)] font-normal">
+                        <span className="text-xs font-mono px-1.5 py-0.2 rounded bg-[var(--surface-subtle)] text-[var(--text-muted)] border border-[var(--border-subtle)] font-normal">
                           {stage.stage_type}
                         </span>
                         {stage.is_imputed_flag && (
-                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-[var(--text-secondary)] border border-[var(--border-default)] font-medium">
-                            Imputed Telemetry
+                          <span
+                            title="Telemetry gaps for this stage were filled by kinematic imputation"
+                            className="text-xs font-mono px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-[var(--text-secondary)] border border-[var(--border-default)] font-medium"
+                          >
+                            Imputed
                           </span>
                         )}
                       </h3>
-                      {stage.stage_type === "DWELL" || stage.from_node === stage.to_node ? (
-                        <div className="text-[10px] font-mono text-[var(--text-muted)] flex flex-wrap items-center gap-1.5 mt-0.5">
-                          <Building2 className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-                          <span className="text-[var(--text-secondary)] font-medium" title={stage.from_node}>
-                            Sorting &amp; Clearance Facility: {formatNodeName(stage.from_node)}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="text-[10px] font-mono text-[var(--text-muted)] flex flex-wrap items-center gap-1 mt-0.5">
-                          <span className="text-[var(--text-secondary)]" title={stage.from_node}>
-                            Origin: {formatNodeName(stage.from_node)}
-                          </span>
-                          <ArrowRight className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-                          <span className="text-[var(--text-secondary)]" title={stage.to_node}>
-                            Destination: {formatNodeName(stage.to_node)}
-                          </span>
-                        </div>
-                      )}
+                      <div
+                        className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-1.5 mt-0.5"
+                        title={
+                          stage.stage_type === "DWELL" || stage.from_node === stage.to_node
+                            ? formatNodeName(stage.from_node)
+                            : `${formatNodeName(stage.from_node)} → ${formatNodeName(stage.to_node)}`
+                        }
+                      >
+                        {stage.stage_type === "DWELL" || stage.from_node === stage.to_node ? (
+                          <>
+                            <Building2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>Sort &amp; clearance at {formatNodeCity(stage.from_node)}</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>{formatNodeCity(stage.from_node)}</span>
+                            <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>{formatNodeCity(stage.to_node)}</span>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
 
                   {/* Status & Alpha Badge */}
                   <div className="flex items-center gap-1.5">
-                    <span className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded-md border ${alphaBadgeColor}`}>
+                    <span title="α: share of upstream delay carried into this stage" className={`px-2 py-0.5 text-xs font-mono font-bold rounded-md border ${alphaBadgeColor}`}>
                       α={alpha.toFixed(2)} ({alphaLabel})
                     </span>
                     <span
-                      className={`px-2 py-0.5 text-[10px] font-bold rounded-md uppercase tracking-wider font-mono ${
+                      className={`px-2 py-0.5 text-xs font-bold rounded-md uppercase tracking-wider font-mono ${
                         isCompleted
                           ? "bg-[var(--risk-low-bg)] text-[var(--risk-low)] border border-[var(--risk-low-border)]"
                           : isCurrent
@@ -355,13 +438,13 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                 </div>
 
                 {/* Stage Metrics Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono pt-2 border-t border-[var(--border-subtle)]">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono pt-2 border-t border-[var(--border-subtle)]">
                   <div>
-                    <span className="text-[var(--text-muted)] block text-[9px] uppercase">Scheduled</span>
+                    <span className="text-[var(--text-muted)] block text-xs uppercase">Scheduled</span>
                     <span className="text-[var(--text-secondary)]">{stage.scheduled_duration_hours.toFixed(1)}h</span>
                   </div>
                   <div>
-                    <span className="text-[var(--text-muted)] block text-[9px] uppercase">
+                    <span className="text-[var(--text-muted)] block text-xs uppercase">
                       {isPredicted ? "Pred (P50)" : "Realized"}
                     </span>
                     <span className={isPredicted ? "text-[var(--text-primary)] font-semibold" : "text-[var(--text-secondary)]"}>
@@ -369,13 +452,13 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                     </span>
                   </div>
                   <div>
-                    <span className="text-[var(--text-muted)] block text-[9px] uppercase">Residual Shock</span>
+                    <span className="text-[var(--text-muted)] block text-xs uppercase">Vs. schedule</span>
                     <span className={`font-semibold ${residualFormatted.colorClass}`}>
                       {residualFormatted.formatted}
                     </span>
                   </div>
                   <div>
-                    <span className="text-[var(--text-muted)] block text-[9px] uppercase">
+                    <span className="text-[var(--text-muted)] block text-xs uppercase">
                       {accumulatedFormatted.isAhead ? "Ahead of Schedule" : "Total Delay"}
                     </span>
                     <span className={`font-bold ${accumulatedFormatted.colorClass}`}>
@@ -388,25 +471,41 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                 {isPredicted &&
                   stage.predicted_residual_p10 !== undefined &&
                   stage.predicted_residual_p10 !== null && (
-                    <div className="mt-2.5 pt-2 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 rounded-lg text-[10px] font-mono">
-                      <div className="flex items-center justify-between text-[var(--text-muted)] mb-1">
-                        <span>Uncertainty Fan [P10 – P50 – P90]:</span>
-                        <span className="text-[var(--text-secondary)] font-semibold">
-                          Span: {((stage.predicted_residual_p90 || 0) - (stage.predicted_residual_p10 || 0)).toFixed(1)}h
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between font-bold">
-                        <span className={formatDelayHours(stage.predicted_residual_p10).colorClass}>
-                          P10: {formatDelayHours(stage.predicted_residual_p10).formatted}
-                        </span>
-                        <span className="text-[var(--text-primary)]">
-                          P50: {formatDelayHours(stage.predicted_residual_p50).formatted}
-                        </span>
-                        <span className={formatDelayHours(stage.predicted_residual_p90).colorClass}>
-                          P90: {formatDelayHours(stage.predicted_residual_p90).formatted}
-                        </span>
-                      </div>
-                    </div>
+                    (() => {
+                      const lo = stage.predicted_residual_p10 ?? 0;
+                      const mid = stage.predicted_residual_p50 ?? 0;
+                      const hi = stage.predicted_residual_p90 ?? 0;
+                      const min = Math.min(lo, 0) - 0.2;
+                      const max = Math.max(hi, 0) + 0.2;
+                      const pos = (v: number) => `${((v - min) / (max - min)) * 100}%`;
+                      return (
+                        <div className="mt-2.5 bg-[var(--surface-subtle)] px-3 py-2 rounded-lg text-xs">
+                          <div className="flex items-center justify-between text-[var(--text-muted)] mb-1.5">
+                            <span>Likely range (80%)</span>
+                            <span className="font-mono text-[var(--text-secondary)] font-semibold">
+                              {formatDelayHours(lo).formatted} to {formatDelayHours(hi).formatted}
+                            </span>
+                          </div>
+                          <div className="relative h-3" aria-hidden="true">
+                            <span className="absolute top-1/2 left-0 right-0 h-px bg-[var(--border-default)]" />
+                            <span className="absolute top-0 bottom-0 w-px bg-[var(--text-muted)]" style={{ left: pos(0) }} />
+                            <span
+                              className="absolute top-1 h-1 rounded-full bg-[var(--text-secondary)] opacity-60"
+                              style={{ left: pos(lo), width: `calc(${pos(hi)} - ${pos(lo)})` }}
+                            />
+                            <span
+                              className="absolute top-0 w-1.5 h-3 rounded-sm bg-[var(--text-primary)]"
+                              style={{ left: `calc(${pos(mid)} - 3px)` }}
+                            />
+                          </div>
+                          <div className="flex justify-between font-mono mt-1 text-[var(--text-muted)]">
+                            <span>best {formatDelayHours(lo).formatted}</span>
+                            <span className="text-[var(--text-primary)] font-semibold">likely {formatDelayHours(mid).formatted}</span>
+                            <span>worst {formatDelayHours(hi).formatted}</span>
+                          </div>
+                        </div>
+                      );
+                    })()
                   )}
               </button>
             </div>

@@ -16,7 +16,7 @@
   /* Text & Icon Tokens (WCAG AAA Contrast) */
   --text-primary: #fafafa;
   --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
+  --text-muted: #9a9aa6;
 
   /* Monochromatic Accent Tokens */
   --accent-primary: #ffffff;
@@ -53,7 +53,7 @@
   /* Text & Icon Tokens (WCAG AAA Contrast >= 7:1) */
   --text-primary: #09090b;
   --text-secondary: #3f3f46;
-  --text-muted: #71717a;
+  --text-muted: #52525b;
 
   /* Monochromatic Accent Tokens */
   --accent-primary: #09090b;

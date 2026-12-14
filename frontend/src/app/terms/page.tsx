@@ -59,7 +59,7 @@ export default function TermsPage() {
             <div className="p-3.5 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-default)]">
               <div className="text-[var(--risk-low)] font-bold mb-1 flex items-center justify-between">
                 <span>P<sub>10</sub> &bull; Optimistic Bound (10th Percentile)</span>
-                <span className="text-[10px] uppercase font-normal text-[var(--text-muted)]">Fluid Flow</span>
+                <span className="text-xs uppercase font-normal text-[var(--text-muted)]">Fluid Flow</span>
               </div>
               <p className="font-sans text-xs text-[var(--text-secondary)]">
                 Represents a 10% probability that the shipment arrives earlier than this timestamp under optimal highway
@@ -70,7 +70,7 @@ export default function TermsPage() {
             <div className="p-3.5 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-default)]">
               <div className="text-[var(--text-primary)] font-bold mb-1 flex items-center justify-between">
                 <span>P<sub>50</sub> &bull; Expected ETA (Calibrated Center Estimate)</span>
-                <span className="text-[10px] uppercase font-normal text-[var(--text-muted)]">Median + Risk</span>
+                <span className="text-xs uppercase font-normal text-[var(--text-muted)]">Median + Risk</span>
               </div>
               <p className="font-sans text-xs text-[var(--text-secondary)]">
                 The primary operational projection combining the 50th percentile median residual, conditional expectation,
@@ -81,7 +81,7 @@ export default function TermsPage() {
             <div className="p-3.5 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-default)]">
               <div className="text-[var(--risk-critical)] font-bold mb-1 flex items-center justify-between">
                 <span>P<sub>90</sub> &bull; Pessimistic Buffer Bound (90th Percentile)</span>
-                <span className="text-[10px] uppercase font-normal text-[var(--text-muted)]">Rollover Guard</span>
+                <span className="text-xs uppercase font-normal text-[var(--text-muted)]">Rollover Guard</span>
               </div>
               <p className="font-sans text-xs text-[var(--text-secondary)]">
                 The 90th percentile arrival bound accounting for missed shift cutoffs, queue congestion rollovers, and

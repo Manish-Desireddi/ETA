@@ -110,22 +110,6 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
     };
   });
 
-  // Calculate domain min and max for normalized horizontal floating bar rendering
-  const allValues = [
-    base_value_hours,
-    ...waterfallBars.map((b) => b.start),
-    ...waterfallBars.map((b) => b.end),
-    predicted_residual_hours,
-    0,
-  ];
-  const domainMin = Math.min(...allValues) - 0.2;
-  const domainMax = Math.max(...allValues) + 0.2;
-  const domainRange = Math.max(1.0, domainMax - domainMin);
-
-  const getPositionPercent = (val: number) => {
-    return ((val - domainMin) / domainRange) * 100;
-  };
-
   const isRealized = activeSeq <= (inspectionHorizon ?? 3);
   const predResidualFmt = formatDelayHours(predicted_residual_hours);
 
@@ -143,7 +127,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
         </div>
       )}
       {/* Header Summary */}
-      <div className="flex items-center justify-between pb-3 border-b border-[var(--border-default)]">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3 border-b border-[var(--border-default)]">
         <div className="flex items-center gap-2">
           <BarChart3 className="w-4 h-4 text-[var(--text-primary)]" aria-hidden="true" />
           <div>
@@ -152,15 +136,15 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
                 TreeSHAP Attribution (Stage {activeSeq})
               </h3>
               {isSimulated && (
-                <span className="px-1.5 py-0.5 text-[9px] font-mono font-bold rounded bg-[var(--surface-subtle)] text-[var(--text-primary)] border border-[var(--border-focus)]">
+                <span className="px-1.5 py-0.5 text-xs font-mono font-bold rounded bg-[var(--surface-subtle)] text-[var(--text-primary)] border border-[var(--border-focus)]">
                   Simulated Scenario Active
                 </span>
               )}
             </div>
-            <span className="text-[10px] font-mono text-[var(--text-muted)] block mt-0.5">
+            <span className="text-xs font-mono text-[var(--text-muted)] block mt-0.5">
               {isRealized
-                ? "Completed Stage Attribution (Model Expected Residual & Realized Stage Shock)"
-                : "Predicted Residual Shock (Forward Ex-Ante Model Shock)"}
+                ? "Completed stage: what the model expected vs what happened"
+                : "Predicted stage: what is driving the forecast"}
             </span>
           </div>
         </div>
@@ -171,7 +155,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
               <span className={formatDelayHours(activeShap.realized_residual_hours).colorClass}>
                 Realized: {formatDelayHours(activeShap.realized_residual_hours).formatted}
               </span>
-              <span className="text-[10px] text-[var(--text-secondary)] font-normal">
+              <span className="text-xs text-[var(--text-secondary)] font-normal">
                 (Model Exp: {predResidualFmt.formatted})
               </span>
             </span>
@@ -183,128 +167,70 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
         </div>
       </div>
 
-      {/* Cumulative Waterfall Chart */}
-      <div className="bg-[var(--surface-base)] p-3 rounded-xl border border-[var(--border-default)] space-y-3">
-        <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-muted)] border-b border-[var(--border-subtle)] pb-1.5">
-          <span>OPERATIONAL BUCKET</span>
-          <span>CUMULATIVE RESIDUAL (HOURS)</span>
-        </div>
-
-        {/* Baseline Step: Base Value */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-[11px] font-mono">
-            <span className="font-semibold text-[var(--text-primary)]">
-              {isRealized ? "Model Expected Residual Baseline" : "Base Expected Residual"}
-            </span>
-            <span className="text-[var(--text-secondary)]">{base_value_hours.toFixed(2)}h</span>
-          </div>
-          <div className="w-full bg-[var(--surface-subtle)] h-3 rounded-full relative overflow-hidden">
-            <div
-              className="bg-[var(--text-muted)] h-full rounded-full"
-              style={{
-                left: `${Math.max(0, getPositionPercent(Math.min(0, base_value_hours)))}%`,
-                width: `${Math.max(4, Math.abs(getPositionPercent(base_value_hours) - getPositionPercent(0)))}%`,
-                position: "relative",
-              }}
-            />
-          </div>
-        </div>
-
-        {/* Intermediate Floating Increments */}
-        {waterfallBars.map((bar, idx) => {
-          const leftPct = getPositionPercent(Math.min(bar.start, bar.end));
-          const widthPct = Math.max(2.5, (Math.abs(bar.delta) / domainRange) * 100);
-          const barFmt = formatDelayHours(bar.delta);
-
+      {/* Diverging contribution chart: bars grow from a shared zero axis */}
+      {(() => {
+        const finalVal = activeShap.realized_residual_hours ?? predicted_residual_hours;
+        const span = Math.max(
+          0.5,
+          Math.abs(base_value_hours),
+          Math.abs(finalVal),
+          ...waterfallBars.map((x) => Math.abs(x.delta)),
+        );
+        const Row = ({ label, desc, value, strong }: { label: string; desc?: string; value: number; strong?: boolean }) => {
+          const fmt = formatDelayHours(value);
+          const neutral = Math.abs(value) < 0.05;
+          const widthPct = neutral ? 0.8 : Math.max(1.5, (Math.abs(value) / span) * 50);
+          const color = neutral ? "var(--text-muted)" : value > 0 ? "var(--risk-critical)" : "var(--risk-low)";
           return (
-            <div key={idx} className="space-y-1 pt-1">
-              <div className="flex items-center justify-between text-[11px] font-mono">
-                <span className="text-[var(--text-secondary)]">{bar.name}</span>
-                <span className={`font-bold ${barFmt.colorClass}`}>
-                  {barFmt.formatted}
+            <div className={strong ? "pt-3 mt-1 border-t border-[var(--border-subtle)]" : ""}>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className={`text-sm ${strong ? "font-bold text-[var(--text-primary)]" : "font-medium text-[var(--text-secondary)]"}`}>
+                  {label}
                 </span>
+                <span className={`text-sm font-mono font-bold shrink-0 ${fmt.colorClass}`}>{fmt.formatted}</span>
               </div>
-              <div className="text-[10px] text-[var(--text-muted)] truncate" title={bar.desc}>
-                {bar.desc}
-              </div>
-              <div className="w-full bg-[var(--surface-subtle)] h-2.5 rounded-full relative">
-                {/* Zero line marker */}
-                <div
-                  className="absolute top-0 bottom-0 w-[1px] bg-[var(--border-default)] z-10"
-                  style={{ left: `${getPositionPercent(0)}%` }}
-                  aria-hidden="true"
-                />
-                {/* Floating bar */}
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    bar.isNeutral
-                      ? "bg-[var(--border-default)] shadow-none"
-                      : bar.isPositive
-                      ? "bg-[var(--risk-critical)] shadow-sm"
-                      : "bg-[var(--risk-low)] shadow-sm"
-                  }`}
+              {desc && <div className="text-xs text-[var(--text-muted)] mb-1" title={desc}>{desc}</div>}
+              <div className="relative h-3 mt-1" role="img" aria-label={`${label}: ${fmt.formatted}`}>
+                <span className="absolute inset-y-1 left-0 right-0 rounded-full bg-[var(--surface-subtle)]" />
+                <span
+                  className="absolute inset-y-0.5 rounded-sm transition-all duration-300"
                   style={{
-                    position: "absolute",
-                    left: `${leftPct}%`,
-                    width: bar.isNeutral ? "4px" : `${widthPct}%`,
+                    background: color,
+                    width: `${widthPct}%`,
+                    left: value >= 0 ? "50%" : `${50 - widthPct}%`,
                   }}
                 />
+                <span className="absolute inset-y-0 left-1/2 w-px bg-[var(--text-secondary)]" />
               </div>
             </div>
           );
-        })}
-
-        {/* Final Step: Predicted / Realized Residual */}
-        <div className="space-y-1 pt-2 border-t border-[var(--border-subtle)]">
-          <div className="flex items-center justify-between text-[11px] font-mono font-bold">
-            <span className="text-[var(--text-primary)]">
-              {isRealized ? "Realized Stage Shock & Expected Residual" : "Final Predicted Stage Residual"}
-            </span>
-            <div className="text-right">
-              {isRealized && activeShap.realized_residual_hours != null ? (
-                <div className="flex items-center gap-1.5">
-                  <span className={formatDelayHours(activeShap.realized_residual_hours).colorClass}>
-                    Realized {formatDelayHours(activeShap.realized_residual_hours).formatted}
-                  </span>
-                  <span className="text-[10px] text-[var(--text-secondary)] font-normal">
-                    (Model Exp {predResidualFmt.formatted})
-                  </span>
-                </div>
-              ) : (
-                <span className={predResidualFmt.colorClass}>
-                  {predResidualFmt.formatted}
-                </span>
-              )}
+        };
+        return (
+          <div className="bg-[var(--surface-base)] p-4 rounded-xl border border-[var(--border-default)] space-y-3">
+            <div className="flex items-center justify-between text-xs text-[var(--text-muted)] border-b border-[var(--border-subtle)] pb-2">
+              <span className="text-[var(--risk-low)]">← pulls earlier</span>
+              <span className="font-semibold uppercase tracking-wider">Effect on stage duration (hours)</span>
+              <span className="text-[var(--risk-critical)]">pushes later →</span>
             </div>
+            <Row label={isRealized ? "Model baseline" : "Baseline (typical stage)"} value={base_value_hours} />
+            {waterfallBars.map((bar) => (
+              <Row key={bar.name} label={bar.name} desc={bar.desc} value={bar.delta} />
+            ))}
+            <Row
+              strong
+              label={isRealized ? "Realized stage result" : "Predicted stage result"}
+              value={finalVal}
+            />
+            {isRealized && activeShap.realized_residual_hours != null && (
+              <div className="text-xs text-[var(--text-muted)]">Model expected {predResidualFmt.formatted} for this stage.</div>
+            )}
           </div>
-          {(() => {
-            const finalVal = activeShap.realized_residual_hours ?? predicted_residual_hours;
-            const isFinalNeutral = Math.abs(finalVal) < 0.05;
-            return (
-              <div className="w-full bg-[var(--surface-subtle)] h-3 rounded-full relative overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${
-                    isFinalNeutral
-                      ? "bg-[var(--border-default)]"
-                      : finalVal > 0
-                      ? "bg-[var(--risk-critical)]"
-                      : "bg-[var(--risk-low)]"
-                  }`}
-                  style={{
-                    left: `${Math.max(0, getPositionPercent(Math.min(0, finalVal)))}%`,
-                    width: `${Math.max(5, Math.abs(getPositionPercent(finalVal) - getPositionPercent(0)))}%`,
-                    position: "relative",
-                  }}
-                />
-              </div>
-            );
-          })()}
-        </div>
-      </div>
+        );
+      })()}
 
       {/* Top Individual Feature Drivers */}
       <div>
-        <h4 className="text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-wider mb-2 font-mono">
+        <h4 className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider mb-2 font-mono">
           Top Local Feature Drivers (TreeSHAP)
         </h4>
         <div className="grid grid-cols-2 gap-2">
@@ -313,7 +239,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
             return (
               <div
                 key={i}
-                className="p-2 bg-[var(--surface-base)] border border-[var(--border-default)] rounded-md flex items-center justify-between text-[11px] font-mono"
+                className="p-2 bg-[var(--surface-base)] border border-[var(--border-default)] rounded-md flex items-center justify-between text-xs font-mono"
               >
                 <span className="text-[var(--text-secondary)] font-medium leading-tight pr-2" title={feat.feature_name}>
                   {formatFeatureName(feat.feature_name)}

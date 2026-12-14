@@ -95,15 +95,19 @@ export function formatScheduleStatus(hours: number | null | undefined): string {
  */
 export function formatShipmentId(id: string | null | undefined): string {
   if (!id) return "TRIP-UNKNOWN";
-  
+
   const cleanId = id.replace(/^(trip[-_]?)/i, "");
-  if (cleanId.length <= 12) {
+  if (cleanId.length <= 8) {
     return `TRIP-${cleanId}`;
   }
+  // The leading digits are a shared timestamp prefix; only the tail discriminates trips.
+  return `TRIP-…${cleanId.slice(-6)}`;
+}
 
-  const prefix = cleanId.slice(0, 4);
-  const suffix = cleanId.slice(-4);
-  return `TRIP-${prefix}…${suffix}`;
+/** Short carrier label: "DELHIVERY_FTL" -> "FTL". */
+export function formatCarrier(carrierId: string | null | undefined): string {
+  if (!carrierId) return "Unknown";
+  return carrierId.replace(/^DELHIVERY_/i, "").replace(/_/g, " ");
 }
 
 /**
@@ -503,4 +507,15 @@ export function formatFeatureName(featureKey: string | null | undefined): string
   return featureKey
     .replace(/_/g, " ")
     .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+/** City-only label for dense lists; the full hub name stays available via formatNodeName. */
+export function formatNodeCity(nodeId: string | null | undefined): string {
+  if (!nodeId) return "Unknown";
+  const m6 = nodeId.match(/^IND(\d{6})/i);
+  const keys = m6 ? [`IND${m6[1].slice(0, 3)}`, `IND${m6[1].slice(0, 2)}`] : [];
+  for (const k of keys) {
+    if (PIN_ZONE_DIRECTORY[k]) return PIN_ZONE_DIRECTORY[k].city;
+  }
+  return nodeId;
 }

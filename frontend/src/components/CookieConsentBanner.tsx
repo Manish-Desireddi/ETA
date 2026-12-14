@@ -48,7 +48,7 @@ export const CookieConsentBanner: React.FC = () => {
         <ShieldCheck className="w-5 h-5 text-[var(--text-primary)] shrink-0 mt-0.5" />
         <div>
           <h3 className="font-bold text-[var(--text-primary)] mb-1">Telemetry & Privacy Notice</h3>
-          <p className="text-[var(--text-secondary)] text-[11px] leading-relaxed">
+          <p className="text-[var(--text-secondary)] text-xs leading-relaxed">
             CascadeETA processes logistics movement telemetry to calibrate cascade ETA models. We use
             strictly necessary operational cookies and privacy-respecting analytics in compliance
             with GDPR.
@@ -57,18 +57,18 @@ export const CookieConsentBanner: React.FC = () => {
       </div>
 
       {showPreferences ? (
-        <div className="border-t border-[var(--border-subtle)] pt-3 mb-3 space-y-2 text-[11px]">
+        <div className="border-t border-[var(--border-subtle)] pt-3 mb-3 space-y-2 text-xs">
           <div className="flex items-center justify-between">
             <div>
               <span className="font-bold text-[var(--text-primary)] block">Strictly Necessary</span>
-              <span className="text-[var(--text-muted)] text-[10px]">Required for simulation routing and session persistence</span>
+              <span className="text-[var(--text-muted)] text-xs">Required for simulation routing and session persistence</span>
             </div>
             <input type="checkbox" checked disabled className="accent-[var(--accent-primary)] rounded" />
           </div>
           <div className="flex items-center justify-between">
             <div>
               <span className="font-bold text-[var(--text-primary)] block">Telemetry & Analytics</span>
-              <span className="text-[var(--text-muted)] text-[10px]">Aggregated latency and model calibration telemetry</span>
+              <span className="text-[var(--text-muted)] text-xs">Aggregated latency and model calibration telemetry</span>
             </div>
             <input
               type="checkbox"
@@ -86,7 +86,7 @@ export const CookieConsentBanner: React.FC = () => {
             <button
               type="button"
               onClick={handleSavePreferences}
-              className="px-3 py-1.5 bg-[var(--accent-primary)] hover:opacity-90 text-[var(--surface-base)] rounded-lg font-bold text-[11px] transition-colors focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+              className="px-3 py-1.5 bg-[var(--accent-primary)] hover:opacity-90 text-[var(--surface-base)] rounded-lg font-bold text-xs transition-colors focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
             >
               Save Preferences
             </button>
@@ -95,14 +95,14 @@ export const CookieConsentBanner: React.FC = () => {
               <button
                 type="button"
                 onClick={handleAcceptAll}
-                className="px-3 py-1.5 bg-[var(--accent-primary)] hover:opacity-90 text-[var(--surface-base)] rounded-lg font-bold text-[11px] transition-colors focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+                className="px-3 py-1.5 bg-[var(--accent-primary)] hover:opacity-90 text-[var(--surface-base)] rounded-lg font-bold text-xs transition-colors focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
               >
                 Accept All
               </button>
               <button
                 type="button"
                 onClick={handleRejectAll}
-                className="px-3 py-1.5 bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] rounded-lg font-bold text-[11px] border border-[var(--border-default)] transition-colors focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+                className="px-3 py-1.5 bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] rounded-lg font-bold text-xs border border-[var(--border-default)] transition-colors focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
               >
                 Reject Non-Essential
               </button>
@@ -119,7 +119,7 @@ export const CookieConsentBanner: React.FC = () => {
         </button>
       </div>
 
-      <div className="mt-2 text-center text-[10px] text-[var(--text-muted)]">
+      <div className="mt-2 text-center text-xs text-[var(--text-muted)]">
         Read our{" "}
         <Link href="/privacy" className="underline hover:text-[var(--text-primary)] transition-colors">
           Privacy Policy
