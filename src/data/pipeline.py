@@ -447,12 +447,15 @@ def run_pipeline(
     print("Computing deterministic rolling 24h node queue density telemetry across all nodes...")
     telemetry_query = """
     WITH stage_events AS (
+        -- Start events carry arrival counts only. Realized duration / pace of a stage is
+        -- recorded at its END event, so a stage's own outcome never appears in the telemetry
+        -- visible when that stage begins (prevents target leakage into congestion features).
         SELECT 
             s.from_node AS node_id,
             s.actual_start_ts AS event_time,
-            s.actual_duration_hours AS dwell_time,
+            CAST(NULL AS DOUBLE) AS dwell_time,
             s.stage_type,
-            COALESCE(s.actual_duration_hours / NULLIF(s.scheduled_duration_hours, 0), 1.0) AS pace_ratio
+            CAST(NULL AS DOUBLE) AS pace_ratio
         FROM shipment_stages s
         UNION ALL
         SELECT
@@ -468,9 +471,9 @@ def run_pipeline(
         e1.node_id,
         e1.event_time AS timestamp,
         COUNT(e2.event_time) AS active_shipments_24h,
-        AVG(e2.dwell_time) AS avg_dwell_hours_24h,
+        COALESCE(AVG(e2.dwell_time), 0.0) AS avg_dwell_hours_24h,
         LEAST(0.95, COUNT(e2.event_time) / 30.0) AS queue_utilization_ratio,
-        ROUND(LEAST(2.5, GREATEST(1.0, AVG(e2.pace_ratio))), 2) AS weather_severity_index -- authentic corridor detour pace factor
+        ROUND(LEAST(2.5, GREATEST(1.0, COALESCE(AVG(e2.pace_ratio), 1.0))), 2) AS weather_severity_index -- authentic corridor detour pace factor
     FROM stage_events e1
     JOIN stage_events e2 
       ON e1.node_id = e2.node_id 

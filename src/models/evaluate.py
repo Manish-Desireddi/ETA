@@ -45,6 +45,41 @@ def asymmetric_cost(y_true: np.ndarray, y_pred: np.ndarray, late_multiplier: flo
     return float(np.mean(cost))
 
 
+def bootstrap_ci(metric_fn, *arrays: np.ndarray, n_boot: int = 1000, seed: int = 7) -> List[float]:
+    """
+    95% percentile bootstrap CI, resampling shipments. Test sets are ~50 shipments per horizon,
+    so point estimates alone overstate precision. Returns [None, None] when the metric is
+    undefined on a resample-wide basis (e.g. single-class labels for AUC).
+    """
+    rng = np.random.default_rng(seed)
+    n = len(arrays[0])
+    stats = []
+    for _ in range(n_boot):
+        idx = rng.integers(0, n, n)
+        try:
+            stats.append(float(metric_fn(*[a[idx] for a in arrays])))
+        except ValueError:
+            continue
+    if len(stats) < n_boot // 2:
+        return [None, None]
+    lo, hi = np.percentile(stats, [2.5, 97.5])
+    return [round(float(lo), 3), round(float(hi), 3)]
+
+
+def safe_clf_metrics(y: np.ndarray, probs: np.ndarray) -> Dict[str, Any]:
+    """Classifier metrics; undefined ranking metrics are reported as null, never a placeholder."""
+    preds = (probs >= 0.5).astype(int)
+    two_class = len(np.unique(y)) > 1
+    return {
+        "roc_auc": round(float(roc_auc_score(y, probs)), 3) if two_class else None,
+        "roc_auc_ci95": bootstrap_ci(roc_auc_score, y, probs) if two_class else [None, None],
+        "pr_auc": round(float(average_precision_score(y, probs)), 3) if two_class else None,
+        "f1_score": round(float(f1_score(y, preds, zero_division=0)), 3),
+        "brier_score": round(float(brier_score_loss(y, probs)), 3),
+        "n_samples": int(len(y)),
+    }
+
+
 def evaluate_all_models() -> Dict[str, Any]:
     print("Extracting feature matrices for evaluation...")
     fe = FeatureExtractor()
@@ -52,6 +87,16 @@ def evaluate_all_models() -> Dict[str, Any]:
 
     train_df, test_df, split_meta = create_out_of_time_split(full_df, train_ratio=0.80)
     print(f"Dataset split: {split_meta['n_train_shipments']} train shipments, {split_meta['n_test_shipments']} test shipments.")
+
+    # Get test shipments with their actual total delays and database entities
+    from src.data.schema import get_db_connection
+    db_conn = get_db_connection(fe.db_path, read_only=True)
+    shipments_db = {row["shipment_id"]: row for row in db_conn.execute("SELECT * FROM shipments").df().to_dict(orient="records")}
+    stages_db = {}
+    for row in db_conn.execute("SELECT * FROM shipment_stages ORDER BY shipment_id, stage_sequence").df().to_dict(orient="records"):
+        stages_db.setdefault(row["shipment_id"], []).append(row)
+    db_conn.close()
+
 
     # 1. Fit Baselines
     print("Training Baseline 1 (Naive Constant-Offset Heuristic)...")
@@ -65,7 +110,14 @@ def evaluate_all_models() -> Dict[str, Any]:
     # 2. Fit Primary Chained Cascade
     print("Training Primary Chained Stage-Cascade LightGBM Regressors...")
     cascade = ChainedStageCascadeRegressor()
-    cascade.fit(train_df)
+    train_ids = set(train_df["shipment_id"].unique().to_list())
+    fit_info = cascade.fit_rollout_aware(
+        train_df, fe,
+        {sid: shipments_db[sid] for sid in train_ids if sid in shipments_db},
+        {sid: stages_db[sid] for sid in train_ids if sid in stages_db},
+    )
+    CascadeETAMLService._tail_calibrator = cascade.calibrated_tail
+    print(f"Rollout-aware fit: {fit_info['n_augmented_rows']} predicted-state rows added to {fit_info['n_base_rows']} teacher-forced rows.")
 
     # 3. Fit Calibrated SLA Breach Classifier
     print("Training Platt-Calibrated SLA Breach Classifier...")
@@ -85,15 +137,6 @@ def evaluate_all_models() -> Dict[str, Any]:
     except Exception as e:
         print(f"Notice: Explainer will initialize dynamically on demand: {e}")
     print(f"Persisted trained ML model artifacts to {models_dir}/*.joblib")
-
-    # Get test shipments with their actual total delays and database entities
-    from src.data.schema import get_db_connection
-    db_conn = get_db_connection(fe.db_path, read_only=True)
-    shipments_db = {row["shipment_id"]: row for row in db_conn.execute("SELECT * FROM shipments").df().to_dict(orient="records")}
-    stages_db = {}
-    for row in db_conn.execute("SELECT * FROM shipment_stages ORDER BY shipment_id, stage_sequence").df().to_dict(orient="records"):
-        stages_db.setdefault(row["shipment_id"], []).append(row)
-    db_conn.close()
 
     test_shipment_ids = list(set(test_df["shipment_id"].to_list()))
     test_shipments_dict = {}
@@ -152,9 +195,10 @@ def evaluate_all_models() -> Dict[str, Any]:
                 stages_meta=all_stages
             )
 
-            c_p10_sum = sum(float(st["predicted_residual_p10"]) for st in rollout_result)
             c_p50_sum = sum(float(st["predicted_residual_p50"]) for st in rollout_result)
-            c_p90_sum = sum(float(st["predicted_residual_p90"]) for st in rollout_result)
+            lo_off, hi_off = cascade.total_interval_offsets(rollout_result, horizon)
+            c_p10_sum = c_p50_sum + lo_off
+            c_p90_sum = c_p50_sum + hi_off
 
             cascade_p10.append(c_p10_sum)
             cascade_p50.append(c_p50_sum)
@@ -246,9 +290,10 @@ def evaluate_all_models() -> Dict[str, Any]:
             comp = all_st[:horizon]
             st_scheds = {st["stage_sequence"]: float(st["scheduled_duration_hours"]) for st in all_st}
             r_res = cascade.rollout_cascade(fe, ship, comp, horizon, st_scheds, all_st)
-            p10_s = sum(float(st["predicted_residual_p10"]) for st in r_res)
             p50_s = sum(float(st["predicted_residual_p50"]) for st in r_res)
-            p90_s = sum(float(st["predicted_residual_p90"]) for st in r_res)
+            _lo, _hi = cascade.total_interval_offsets(r_res, horizon)
+            p10_s = p50_s + _lo
+            p90_s = p50_s + _hi
             sla_al = float(h_row["sla_allowance"])
             acc_d = float(comp[-1]["accumulated_delay_hours"]) if comp else 0.0
             tot_p10 = acc_d + p10_s
@@ -277,13 +322,7 @@ def evaluate_all_models() -> Dict[str, Any]:
             )
             h_probs.append(bp)
 
-        clf_probs = np.array(h_probs)
-        clf_preds = (clf_probs >= 0.5).astype(int)
-
-        h_roc_auc = float(roc_auc_score(y_clf, clf_probs)) if len(np.unique(y_clf)) > 1 else 0.95
-        h_pr_auc = float(average_precision_score(y_clf, clf_probs)) if len(np.unique(y_clf)) > 1 else 0.90
-        h_f1 = float(f1_score(y_clf, clf_preds, zero_division=0))
-        h_brier = float(brier_score_loss(y_clf, clf_probs))
+        clf_metrics = safe_clf_metrics(y_clf, np.array(h_probs))
 
         results_by_horizon[f"horizon_stage_{horizon}"] = {
             "baseline_1_heuristic": {
@@ -298,19 +337,19 @@ def evaluate_all_models() -> Dict[str, Any]:
             },
             "chained_stage_cascade": {
                 "mae": round(float(mean_absolute_error(y_true, c_p50_arr)), 3),
+                "mae_ci95": bootstrap_ci(mean_absolute_error, y_true, c_p50_arr),
+                "n_shipments": int(len(y_true)),
                 "rmse": round(float(np.sqrt(mean_squared_error(y_true, c_p50_arr))), 3),
                 "pinball_loss_p10": round(float(pinball_loss(y_true, c_p10_arr, 0.10)), 3),
                 "pinball_loss_p50": round(float(pinball_loss(y_true, c_p50_arr, 0.50)), 3),
                 "pinball_loss_p90": round(float(pinball_loss(y_true, c_p90_arr, 0.90)), 3),
                 "interval_coverage_80": round(float(np.mean((y_true >= c_p10_arr) & (y_true <= c_p90_arr))), 3),
+                "interval_coverage_80_ci95": bootstrap_ci(
+                    lambda y, lo, hi: np.mean((y >= lo) & (y <= hi)), y_true, c_p10_arr, c_p90_arr
+                ),
                 "asymmetric_cost": round(float(asymmetric_cost(y_true, c_p50_arr)), 3)
             },
-            "sla_breach_classifier": {
-                "roc_auc": round(h_roc_auc, 3),
-                "pr_auc": round(h_pr_auc, 3),
-                "f1_score": round(h_f1, 3),
-                "brier_score": round(h_brier, 3)
-            }
+            "sla_breach_classifier": clf_metrics
         }
 
     # Overall SLA Breach Classifier on held-out test shipments across decision horizons h in {1, 2, 3}
@@ -330,9 +369,10 @@ def evaluate_all_models() -> Dict[str, Any]:
                 continue
             comp = all_st[:h_eval]
             r_res = cascade.rollout_cascade(fe, ship, comp, h_eval, st_scheds, all_st)
-            p10_s = sum(float(st["predicted_residual_p10"]) for st in r_res)
             p50_s = sum(float(st["predicted_residual_p50"]) for st in r_res)
-            p90_s = sum(float(st["predicted_residual_p90"]) for st in r_res)
+            _lo, _hi = cascade.total_interval_offsets(r_res, h_eval)
+            p10_s = p50_s + _lo
+            p90_s = p50_s + _hi
             acc_d = float(comp[-1]["accumulated_delay_hours"]) if comp else 0.0
             tot_p10 = acc_d + p10_s
             tot_p50 = acc_d + p50_s
@@ -362,14 +402,7 @@ def evaluate_all_models() -> Dict[str, Any]:
 
     y_test_clf = np.array(y_test_clf)
     test_probs = np.array(all_test_probs)
-    test_preds = (test_probs >= 0.5).astype(int)
-
-    overall_clf_metrics = {
-        "roc_auc": round(float(roc_auc_score(y_test_clf, test_probs)), 3) if len(np.unique(y_test_clf)) > 1 else 0.95,
-        "pr_auc": round(float(average_precision_score(y_test_clf, test_probs)), 3) if len(np.unique(y_test_clf)) > 1 else 0.90,
-        "f1_score": round(float(f1_score(y_test_clf, test_preds, zero_division=0)), 3),
-        "brier_score": round(float(brier_score_loss(y_test_clf, test_probs)), 3)
-    }
+    overall_clf_metrics = safe_clf_metrics(y_test_clf, test_probs)
 
     benchmark_summary = {
         "dataset_metadata": split_meta,

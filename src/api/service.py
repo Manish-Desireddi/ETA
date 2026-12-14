@@ -11,6 +11,7 @@ from typing import Dict, List, Optional, Tuple, Any
 import datetime
 import json
 import math
+import os
 import threading
 import joblib
 import numpy as np
@@ -60,9 +61,16 @@ def to_iso8601(val: Any) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+FEATURE_SHIPMENT_KEYS = (
+    "total_scheduled_duration_hours", "sla_target_hours",
+    "scheduled_arrival_ts", "scheduled_departure_ts",
+)
+
+
 class CascadeETAMLService:
     _instance = None
     _lock = threading.Lock()
+    _tail_calibrator = None
 
     def __init__(self, db_path: Optional[Path] = None):
         self.db_path = db_path or Path(settings.database_path)
@@ -71,6 +79,7 @@ class CascadeETAMLService:
         self.classifier: Optional[CalibratedSLABreachClassifier] = None
         self.explainer: Optional[StageCascadeTreeShapExplainer] = None
         self._is_initialized = False
+        self._feature_inputs_by_id: Dict[str, Dict[str, Any]] = {}
         self._db_lock = threading.Lock()
         
         # High-performance in-memory cache for sub-10ms API responses
@@ -98,6 +107,11 @@ class CascadeETAMLService:
         spread = max(0.40, (p90_total_delay - p10_total_delay) / 2.563)
         z_sla = (sla_allowance - p50_total_delay) / spread
         tail_prob = float(0.5 * (1.0 - math.erf(z_sla / math.sqrt(2.0))))
+        # One model per process: the OOF-fitted Platt tail replaces the Gaussian when available.
+        if CascadeETAMLService._tail_calibrator is not None:
+            calibrated = CascadeETAMLService._tail_calibrator(z_sla)
+            if calibrated is not None:
+                tail_prob = calibrated
 
         if p50_total_delay <= 0.05:
             if p90_total_delay < sla_allowance:
@@ -147,6 +161,7 @@ class CascadeETAMLService:
             self._stages_by_shipment.setdefault(st["shipment_id"], []).append(dict(st))
 
         self._shipments_by_id = {}
+        self._feature_inputs_by_id = {}
         processed_list = []
         for r in ship_rows:
             s_id = str(r["shipment_id"])
@@ -170,8 +185,7 @@ class CascadeETAMLService:
                 )
                 if rollout:
                     delay = round(float(rollout[-1]["accumulated_delay_hours"]), 2)
-                    p10_off = sum(float(st["predicted_residual_p10"]) - float(st["predicted_residual_p50"]) for st in rollout)
-                    p90_off = sum(float(st["predicted_residual_p90"]) - float(st["predicted_residual_p50"]) for st in rollout)
+                    p10_off, p90_off = self.cascade_model.total_interval_offsets(rollout, insp_stage)
                     p10_delay = delay + p10_off
                     p90_delay = delay + p90_off
                 else:
@@ -220,6 +234,9 @@ class CascadeETAMLService:
                 "total_stages": max_stage
             }
             self._shipments_by_id[s_id] = {**dict(r), **item}
+            # Display fields in `item` are rounded / stringified; keep the raw values the feature
+            # extractor reads so every endpoint produces identical rollouts for a shipment.
+            self._feature_inputs_by_id[s_id] = {k: r[k] for k in FEATURE_SHIPMENT_KEYS}
             processed_list.append(item)
 
         self._shipments_list = processed_list
@@ -248,6 +265,7 @@ class CascadeETAMLService:
         if cascade_path.exists() and classifier_path.exists():
             print(f"Loading pre-trained CascadeETA ML artifacts from {models_dir}...")
             self.cascade_model = joblib.load(cascade_path)
+            CascadeETAMLService._tail_calibrator = getattr(self.cascade_model, "calibrated_tail", None)
             self.classifier = joblib.load(classifier_path)
             if explainer_path.exists():
                 try:
@@ -293,14 +311,14 @@ class CascadeETAMLService:
         if not self._counts:
             self._load_in_memory_cache()
 
-        brier_score = 0.086
+        brier_score = None
         model_horizon_mae = {}
         metrics_file = Path(settings.benchmark_metrics_path)
         if metrics_file.exists():
             try:
                 with open(metrics_file, "r") as f:
                     metrics_data = json.load(f)
-                brier_score = metrics_data.get("overall_sla_breach_classifier", {}).get("brier_score", 0.086)
+                brier_score = metrics_data.get("overall_sla_breach_classifier", {}).get("brier_score")
                 horizons = metrics_data.get("horizons", {})
                 for h_key, h_val in horizons.items():
                     c_mae = h_val.get("chained_stage_cascade", {}).get("mae")
@@ -312,11 +330,11 @@ class CascadeETAMLService:
         return {
             "status": "ONLINE",
             "engine": "ChainedStageCascadeLightGBM",
-            "total_shipments": self._counts.get("total_shipments", 250),
-            "total_stages": self._counts.get("total_stages", 1576),
-            "stages_per_journey": self._counts.get("stages_per_journey", 6),
-            "in_transit_count": self._counts.get("in_transit_count", 50),
-            "completed_count": self._counts.get("completed_count", 200),
+            "total_shipments": self._counts.get("total_shipments", 0),
+            "total_stages": self._counts.get("total_stages", 0),
+            "stages_per_journey": self._counts.get("stages_per_journey", 0),
+            "in_transit_count": self._counts.get("in_transit_count", 0),
+            "completed_count": self._counts.get("completed_count", 0),
             "brier_score": brier_score,
             "model_horizon_mae": model_horizon_mae
         }
@@ -352,7 +370,7 @@ class CascadeETAMLService:
         if not shipment:
             return None
         stages = self._stages_by_shipment.get(shipment_id, [])
-        return dict(shipment), [dict(s) for s in stages]
+        return {**dict(shipment), **self._feature_inputs_by_id.get(shipment_id, {})}, [dict(s) for s in stages]
 
     def get_shipment_cascade(self, shipment_id: str, inspection_stage: Optional[int] = None) -> Optional[Dict[str, Any]]:
         raw_data = self._get_raw_shipment_and_stages(shipment_id)
@@ -444,8 +462,7 @@ class CascadeETAMLService:
         if last_pred:
             final_end_ts = to_datetime(last_pred["projected_end_ts"])
             p50_total_delay = float(last_pred["accumulated_delay_hours"])
-            p10_offset = sum(float(r["predicted_residual_p10"]) - float(r["predicted_residual_p50"]) for r in rollout)
-            p90_offset = sum(float(r["predicted_residual_p90"]) - float(r["predicted_residual_p50"]) for r in rollout)
+            p10_offset, p90_offset = self.cascade_model.total_interval_offsets(rollout, inspection_stage)
             p10_ts = final_end_ts + datetime.timedelta(hours=p10_offset)
             p90_ts = final_end_ts + datetime.timedelta(hours=p90_offset)
             p10_total_delay = p50_total_delay + p10_offset
@@ -516,6 +533,39 @@ class CascadeETAMLService:
             "sla_breach_probability": breach_prob,
             "risk_tier": tier
         }
+
+    def _persist_simulation_log(
+        self, shipment_id, inspection_stage, simulated_shap,
+        p10_ts, p50_ts, p90_ts, p10_delay, p50_delay, p90_delay, breach_prob
+    ) -> None:
+        pred_id = f"SIM_{shipment_id}_{inspection_stage}_{int(datetime.datetime.now().timestamp() * 1000)}"
+        shap = simulated_shap or {}
+        try:
+            with self._db_lock:
+                write_conn = get_db_connection(self.db_path, read_only=False)
+                try:
+                    write_conn.execute("""
+                    INSERT INTO eta_predictions (
+                        prediction_id, shipment_id, inspection_stage, model_type,
+                        predicted_at_ts, p10_eta_ts, p50_eta_ts, p90_eta_ts,
+                        p10_delay_hours, p50_delay_hours, p90_delay_hours,
+                        sla_breach_probability, shap_upstream_hours, shap_congestion_hours,
+                        shap_cutoff_hours, shap_resistance_hours
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """, [
+                        pred_id, shipment_id, inspection_stage, "SIMULATION_COUNTERFACTUAL",
+                        datetime.datetime.now(), p10_ts, p50_ts, p90_ts,
+                        round(p10_delay, 2), round(p50_delay, 2), round(p90_delay, 2),
+                        breach_prob,
+                        shap.get("upstream_inherited_delay_hours", 0.0),
+                        shap.get("hub_congestion_hours", 0.0),
+                        shap.get("customs_cutoff_hours", 0.0),
+                        shap.get("route_resistance_hours", 0.0)
+                    ])
+                finally:
+                    write_conn.close()
+        except Exception as exc:
+            print(f"WARN: simulation audit log write failed for {shipment_id}: {exc}")
 
     def simulate_counterfactual(
         self,
@@ -616,8 +666,7 @@ class CascadeETAMLService:
         if last_sim:
             sim_final_end = to_datetime(last_sim["projected_end_ts"])
             sim_p50_total_delay = float(last_sim["accumulated_delay_hours"])
-            sim_p10_offset = sum(float(r["predicted_residual_p10"]) - float(r["predicted_residual_p50"]) for r in sim_rollout)
-            sim_p90_offset = sum(float(r["predicted_residual_p90"]) - float(r["predicted_residual_p50"]) for r in sim_rollout)
+            sim_p10_offset, sim_p90_offset = self.cascade_model.total_interval_offsets(sim_rollout, inspection_stage)
             sim_p10_ts = sim_final_end + datetime.timedelta(hours=sim_p10_offset)
             sim_p90_ts = sim_final_end + datetime.timedelta(hours=sim_p90_offset)
             sim_p10_total_delay = sim_p50_total_delay + sim_p10_offset
@@ -757,35 +806,14 @@ class CascadeETAMLService:
             except Exception as e:
                 print(f"Notice: Simulated TreeSHAP calculation bypassed: {e}")
 
-        # Persist simulation prediction audit log to DuckDB
-        pred_id = f"SIM_{shipment_id}_{inspection_stage}_{int(datetime.datetime.now().timestamp() * 1000)}"
-        shap_up = simulated_shap.get("upstream_inherited_delay_hours", 0.0) if simulated_shap else 0.0
-        shap_cong = simulated_shap.get("hub_congestion_hours", 0.0) if simulated_shap else 0.0
-        shap_cut = simulated_shap.get("customs_cutoff_hours", 0.0) if simulated_shap else 0.0
-        shap_res = simulated_shap.get("route_resistance_hours", 0.0) if simulated_shap else 0.0
-
-        try:
-            with self._db_lock:
-                write_conn = get_db_connection(self.db_path, read_only=False)
-                try:
-                    write_conn.execute("""
-                    INSERT INTO eta_predictions (
-                        prediction_id, shipment_id, inspection_stage, model_type,
-                        predicted_at_ts, p10_eta_ts, p50_eta_ts, p90_eta_ts,
-                        p10_delay_hours, p50_delay_hours, p90_delay_hours,
-                        sla_breach_probability, shap_upstream_hours, shap_congestion_hours,
-                        shap_cutoff_hours, shap_resistance_hours
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """, [
-                        pred_id, shipment_id, inspection_stage, "SIMULATION_COUNTERFACTUAL",
-                        datetime.datetime.now(), sim_p10_ts, sim_final_end, sim_p90_ts,
-                        round(sim_p10_total_delay, 2), round(sim_p50_total_delay, 2), round(sim_p90_total_delay, 2),
-                        sim_breach_prob, shap_up, shap_cong, shap_cut, shap_res
-                    ])
-                finally:
-                    write_conn.close()
-        except Exception:
-            pass
+        # Audit logging mutates the shipped DuckDB file, so it is opt-in. Read paths stay
+        # side-effect free by default (tests and read-only deployments rely on this).
+        if os.environ.get("PERSIST_SIMULATION_LOG") == "1":
+            self._persist_simulation_log(
+                shipment_id, inspection_stage, simulated_shap,
+                sim_p10_ts, sim_final_end, sim_p90_ts,
+                sim_p10_total_delay, sim_p50_total_delay, sim_p90_total_delay, sim_breach_prob
+            )
 
         return {
             "shipment_id": shipment_id,

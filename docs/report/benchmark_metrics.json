@@ -29,24 +29,38 @@
         "asymmetric_cost": 5.088
       },
       "baseline_2_monolithic": {
-        "mae": 1.95,
-        "rmse": 2.683,
-        "asymmetric_cost": 2.555
+        "mae": 2.123,
+        "rmse": 2.694,
+        "asymmetric_cost": 2.922
       },
       "chained_stage_cascade": {
-        "mae": 1.318,
-        "rmse": 2.027,
-        "pinball_loss_p10": 0.327,
-        "pinball_loss_p50": 0.659,
-        "pinball_loss_p90": 0.4,
-        "interval_coverage_80": 0.88,
-        "asymmetric_cost": 1.92
+        "mae": 1.409,
+        "mae_ci95": [
+          1.064,
+          1.818
+        ],
+        "n_shipments": 50,
+        "rmse": 1.971,
+        "pinball_loss_p10": 0.256,
+        "pinball_loss_p50": 0.705,
+        "pinball_loss_p90": 0.408,
+        "interval_coverage_80": 0.9,
+        "interval_coverage_80_ci95": [
+          0.82,
+          0.98
+        ],
+        "asymmetric_cost": 2.124
       },
       "sla_breach_classifier": {
-        "roc_auc": 0.991,
-        "pr_auc": 0.983,
-        "f1_score": 0.85,
-        "brier_score": 0.09
+        "roc_auc": 0.989,
+        "roc_auc_ci95": [
+          0.961,
+          1.0
+        ],
+        "pr_auc": 0.982,
+        "f1_score": 0.889,
+        "brier_score": 0.057,
+        "n_samples": 50
       }
     },
     "horizon_stage_2": {
@@ -56,24 +70,38 @@
         "asymmetric_cost": 4.277
       },
       "baseline_2_monolithic": {
-        "mae": 1.867,
-        "rmse": 2.652,
-        "asymmetric_cost": 2.473
+        "mae": 2.103,
+        "rmse": 2.695,
+        "asymmetric_cost": 2.928
       },
       "chained_stage_cascade": {
-        "mae": 1.237,
-        "rmse": 1.859,
-        "pinball_loss_p10": 0.278,
-        "pinball_loss_p50": 0.619,
-        "pinball_loss_p90": 0.319,
-        "interval_coverage_80": 0.88,
-        "asymmetric_cost": 1.782
+        "mae": 1.374,
+        "mae_ci95": [
+          1.004,
+          1.829
+        ],
+        "n_shipments": 50,
+        "rmse": 2.014,
+        "pinball_loss_p10": 0.242,
+        "pinball_loss_p50": 0.687,
+        "pinball_loss_p90": 0.412,
+        "interval_coverage_80": 0.76,
+        "interval_coverage_80_ci95": [
+          0.64,
+          0.86
+        ],
+        "asymmetric_cost": 2.111
       },
       "sla_breach_classifier": {
-        "roc_auc": 0.979,
-        "pr_auc": 0.959,
-        "f1_score": 0.85,
-        "brier_score": 0.087
+        "roc_auc": 0.968,
+        "roc_auc_ci95": [
+          0.915,
+          1.0
+        ],
+        "pr_auc": 0.939,
+        "f1_score": 0.889,
+        "brier_score": 0.068,
+        "n_samples": 50
       }
     },
     "horizon_stage_3": {
@@ -83,24 +111,38 @@
         "asymmetric_cost": 3.282
       },
       "baseline_2_monolithic": {
-        "mae": 1.728,
-        "rmse": 2.296,
-        "asymmetric_cost": 2.172
+        "mae": 1.962,
+        "rmse": 2.478,
+        "asymmetric_cost": 2.642
       },
       "chained_stage_cascade": {
-        "mae": 0.946,
-        "rmse": 1.525,
-        "pinball_loss_p10": 0.215,
-        "pinball_loss_p50": 0.473,
-        "pinball_loss_p90": 0.227,
+        "mae": 1.063,
+        "mae_ci95": [
+          0.767,
+          1.457
+        ],
+        "n_shipments": 50,
+        "rmse": 1.631,
+        "pinball_loss_p10": 0.191,
+        "pinball_loss_p50": 0.531,
+        "pinball_loss_p90": 0.309,
         "interval_coverage_80": 0.86,
-        "asymmetric_cost": 1.338
+        "interval_coverage_80_ci95": [
+          0.76,
+          0.94
+        ],
+        "asymmetric_cost": 1.609
       },
       "sla_breach_classifier": {
-        "roc_auc": 0.984,
-        "pr_auc": 0.971,
-        "f1_score": 0.829,
-        "brier_score": 0.08
+        "roc_auc": 0.975,
+        "roc_auc_ci95": [
+          0.931,
+          1.0
+        ],
+        "pr_auc": 0.952,
+        "f1_score": 0.889,
+        "brier_score": 0.066,
+        "n_samples": 50
       }
     },
     "horizon_stage_4": {
@@ -110,31 +152,50 @@
         "asymmetric_cost": 2.986
       },
       "baseline_2_monolithic": {
-        "mae": 1.683,
-        "rmse": 2.239,
-        "asymmetric_cost": 2.113
+        "mae": 1.926,
+        "rmse": 2.422,
+        "asymmetric_cost": 2.576
       },
       "chained_stage_cascade": {
-        "mae": 0.964,
-        "rmse": 1.515,
-        "pinball_loss_p10": 0.21,
-        "pinball_loss_p50": 0.482,
-        "pinball_loss_p90": 0.236,
-        "interval_coverage_80": 0.7,
-        "asymmetric_cost": 1.341
+        "mae": 1.019,
+        "mae_ci95": [
+          0.719,
+          1.388
+        ],
+        "n_shipments": 50,
+        "rmse": 1.603,
+        "pinball_loss_p10": 0.194,
+        "pinball_loss_p50": 0.51,
+        "pinball_loss_p90": 0.307,
+        "interval_coverage_80": 0.76,
+        "interval_coverage_80_ci95": [
+          0.64,
+          0.86
+        ],
+        "asymmetric_cost": 1.468
       },
       "sla_breach_classifier": {
         "roc_auc": 0.971,
-        "pr_auc": 0.948,
-        "f1_score": 0.821,
-        "brier_score": 0.09
+        "roc_auc_ci95": [
+          0.925,
+          0.998
+        ],
+        "pr_auc": 0.951,
+        "f1_score": 0.865,
+        "brier_score": 0.073,
+        "n_samples": 50
       }
     }
   },
   "overall_sla_breach_classifier": {
-    "roc_auc": 0.984,
-    "pr_auc": 0.969,
-    "f1_score": 0.843,
-    "brier_score": 0.086
+    "roc_auc": 0.979,
+    "roc_auc_ci95": [
+      0.958,
+      0.993
+    ],
+    "pr_auc": 0.957,
+    "f1_score": 0.889,
+    "brier_score": 0.064,
+    "n_samples": 150
   }
 }

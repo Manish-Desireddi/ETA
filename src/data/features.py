@@ -43,6 +43,15 @@ class FeatureExtractor:
         self.carrier_reliability_map: Dict[str, float] = {}
         self.stage_dwell_stats: Dict[int, Tuple[float, float]] = {}
         self.node_density_lookup: Dict[str, List[Tuple[float, float, float]]] = {}
+        # Route / carrier priors for TRAINING shipments are out-of-fold: a shipment's prior is built
+        # from the other folds only. Leave-one-out is deliberately avoided: LOO encodings move
+        # opposite to the row's own label, which trees decode (train Brier -> 0, test collapse).
+        self._n_target_folds = 5
+        self._route_raw: Dict[str, Tuple[float, float, float, float]] = {}
+        self._carrier_raw: Dict[str, Tuple[float, float]] = {}
+        self._fold_route_raw: Dict[Tuple[int, str], Tuple[float, float, float, float]] = {}
+        self._fold_carrier_raw: Dict[Tuple[int, str], Tuple[float, float]] = {}
+        self._ship_fold: Dict[str, int] = {}
         self._node_density_ts: Dict[str, List[datetime.datetime]] = {}
         self._fit_historical_priors()
 
@@ -89,66 +98,63 @@ class FeatureExtractor:
             "sla_on_time_rate": 1.0 - g_breach
         })
 
-        # Route-level empirical priors with Bayesian Laplace smoothing
-        route_df = conn.execute(f"""
-            SELECT 
-                route_id,
-                COUNT(*) AS n_trips,
-                AVG(total_delay_hours) AS mean_delay,
-                STDDEV(total_actual_duration_hours) / NULLIF(AVG(total_actual_duration_hours), 0.0) AS duration_cv,
-                SUM(CASE WHEN sla_breached THEN 1.0 ELSE 0.0 END) AS n_breaches
+        # Raw per-shipment rows inside the training window; priors are derived from these so
+        # that leave-one-out adjustment in _route_carrier_priors stays consistent.
+        ship_rows = conn.execute(f"""
+            SELECT shipment_id, route_id, carrier_id, total_delay_hours,
+                   total_actual_duration_hours, CASE WHEN sla_breached THEN 1.0 ELSE 0.0 END
             FROM shipments
-            {prior_clause}
-            GROUP BY route_id;
-        """, params).df()
-
-        for _, row in route_df.iterrows():
-            n = float(row["n_trips"])
-            w = n / (n + 10.0)
-            raw_delay = float(row["mean_delay"] if row["mean_delay"] is not None else g_delay)
-            raw_cv = float(row["duration_cv"] if row["duration_cv"] is not None else g_cv)
-            
-            smoothed_delay = w * raw_delay + (1.0 - w) * g_delay
-            smoothed_cv = w * raw_cv + (1.0 - w) * g_cv
-            smoothed_breach = (float(row["n_breaches"]) + 1.0) / (n + 10.0)
-            
-            self.route_stats[row["route_id"]] = {
-                "mean_delay": smoothed_delay,
-                "duration_cv": smoothed_cv,
-                "sla_breach_rate": smoothed_breach
-            }
-
-        # Carrier reliability derived dynamically from training set
-        carrier_rows = conn.execute(f"""
-            SELECT 
-                carrier_id,
-                AVG(CASE WHEN NOT sla_breached THEN 1.0 ELSE 0.0 END) AS on_time_rate
-            FROM shipments
-            {prior_clause}
-            GROUP BY carrier_id;
+            {prior_clause};
         """, params).fetchall()
-        for c_id, rate in carrier_rows:
-            self.carrier_reliability_map[c_id] = float(rate if rate is not None else 0.88)
+        route_acc: Dict[str, List[float]] = {}
+        carrier_acc: Dict[str, List[float]] = {}
+        fold_route_acc: Dict[Tuple[int, str], List[float]] = {}
+        fold_carrier_acc: Dict[Tuple[int, str], List[float]] = {}
+        for idx, row in enumerate(sorted(ship_rows, key=lambda r: r[0])):
+            sid, r_id, c_id, delay, dur, breach = row
+            delay, dur, breach = float(delay), float(dur), float(breach)
+            fold = idx % self._n_target_folds
+            self._ship_fold[sid] = fold
+            for acc, key in ((route_acc, r_id), (fold_route_acc, (fold, r_id))):
+                a_ = acc.setdefault(key, [0.0, 0.0, 0.0, 0.0])
+                a_[0] += 1.0; a_[1] += delay; a_[2] += dur; a_[3] += dur * dur
+            for acc, key in ((carrier_acc, c_id), (fold_carrier_acc, (fold, c_id))):
+                a_ = acc.setdefault(key, [0.0, 0.0])
+                a_[0] += 1.0; a_[1] += 1.0 - breach
+        self._route_raw = {k: tuple(v) for k, v in route_acc.items()}
+        self._carrier_raw = {k: tuple(v) for k, v in carrier_acc.items()}
+        self._fold_route_raw = {k: tuple(v) for k, v in fold_route_acc.items()}
+        self._fold_carrier_raw = {k: tuple(v) for k, v in fold_carrier_acc.items()}
+
+        for r_id in self._route_raw:
+            self.route_stats[r_id] = self._route_prior(r_id, None)
+        for c_id in self._carrier_raw:
+            self.carrier_reliability_map[c_id] = self._carrier_prior(c_id, None)
 
         # Stage dwell residual mean and standard deviation for z-score calculation
-        stage_dwell_rows = conn.execute("""
+        stage_clause = "AND sh.scheduled_departure_ts <= ?" if params else ""
+        stage_dwell_rows = conn.execute(f"""
             SELECT 
                 stage_sequence,
-                AVG(actual_duration_hours - scheduled_duration_hours) AS mean_res,
-                COALESCE(STDDEV(actual_duration_hours - scheduled_duration_hours), 1.0) AS std_res
-            FROM shipment_stages
-            WHERE stage_type = 'DWELL'
+                AVG(st.actual_duration_hours - st.scheduled_duration_hours) AS mean_res,
+                COALESCE(STDDEV(st.actual_duration_hours - st.scheduled_duration_hours), 1.0) AS std_res
+            FROM shipment_stages st
+            JOIN shipments sh USING (shipment_id)
+            WHERE st.stage_type = 'DWELL' {stage_clause}
             GROUP BY stage_sequence;
-        """).fetchall()
+        """, params).fetchall()
         for s_seq, m_res, s_res in stage_dwell_rows:
             self.stage_dwell_stats[int(s_seq)] = (float(m_res), max(0.25, float(s_res if s_res is not None else 1.0)))
 
         # Learned stage scheduled medians
-        stage_sched_stats = conn.execute("""
-            SELECT stage_sequence, MEDIAN(scheduled_duration_hours)
-            FROM shipment_stages
+        stage_where = "WHERE sh.scheduled_departure_ts <= ?" if params else ""
+        stage_sched_stats = conn.execute(f"""
+            SELECT stage_sequence, MEDIAN(st.scheduled_duration_hours)
+            FROM shipment_stages st
+            JOIN shipments sh USING (shipment_id)
+            {stage_where}
             GROUP BY stage_sequence;
-        """).fetchall()
+        """, params).fetchall()
         self.stage_sched_medians = {int(s_seq): float(m_dur) for s_seq, m_dur in stage_sched_stats}
 
         median_sched_dur = conn.execute("SELECT MEDIAN(scheduled_duration_hours) FROM shipment_stages;").fetchone()
@@ -183,6 +189,41 @@ class FeatureExtractor:
             self.global_priors["median_detour"] = float(np.median(detours))
 
         conn.close()
+
+    def _route_prior(self, route_id: str, exclude_sid: Optional[str]) -> Dict[str, float]:
+        """Laplace-smoothed route priors; exclude_sid removes that shipment's whole target fold."""
+        n, sum_delay, sum_dur, sum_dur2 = self._route_raw.get(route_id, (0.0, 0.0, 0.0, 0.0))
+        g_delay = self.global_priors["mean_delay"]
+        g_cv = self.global_priors["duration_cv"]
+        fold = self._ship_fold.get(exclude_sid) if exclude_sid else None
+        if fold is not None:
+            fn, fdelay, fdur, fdur2 = self._fold_route_raw.get((fold, route_id), (0.0, 0.0, 0.0, 0.0))
+            n -= fn; sum_delay -= fdelay; sum_dur -= fdur; sum_dur2 -= fdur2
+        if n <= 0:
+            return {"mean_delay": g_delay, "duration_cv": g_cv, "sla_breach_rate": self.global_priors["sla_breach_rate"]}
+        w = n / (n + 10.0)
+        raw_delay = sum_delay / n
+        mean_dur = sum_dur / n
+        if n > 1 and mean_dur > 0:
+            var = max(0.0, (sum_dur2 - n * mean_dur * mean_dur) / (n - 1.0))
+            raw_cv = math.sqrt(var) / mean_dur
+        else:
+            raw_cv = g_cv
+        return {
+            "mean_delay": w * raw_delay + (1.0 - w) * g_delay,
+            "duration_cv": w * raw_cv + (1.0 - w) * g_cv,
+            "sla_breach_rate": self.global_priors["sla_breach_rate"],
+        }
+
+    def _carrier_prior(self, carrier_id: Optional[str], exclude_sid: Optional[str]) -> float:
+        """Smoothed carrier on-time rate; shrinks toward the global rate to damp small-n noise."""
+        n, on_time = self._carrier_raw.get(carrier_id, (0.0, 0.0))
+        fold = self._ship_fold.get(exclude_sid) if exclude_sid else None
+        if fold is not None:
+            fn, fon = self._fold_carrier_raw.get((fold, carrier_id), (0.0, 0.0))
+            n -= fn; on_time -= fon
+        g = self.global_priors["sla_on_time_rate"]
+        return (on_time + 10.0 * g) / (n + 10.0) if n > 0 else g
 
     def get_node_congestion(self, node_id: str, projected_ts: datetime.datetime) -> Tuple[float, float, float]:
         """
@@ -233,7 +274,9 @@ class FeatureExtractor:
         target_stage_seq: int,
         projected_start_ts: datetime.datetime,
         target_stage_sched_duration: Optional[float] = None,
-        stage_type: Optional[str] = None
+        stage_type: Optional[str] = None,
+        exclude_shipment_id: Optional[str] = None,
+        as_of_ts: Optional[datetime.datetime] = None
     ) -> Dict[str, float]:
         """
         Extract four-tier feature dictionary for predicting stage residual at target_stage_seq.
@@ -282,7 +325,10 @@ class FeatureExtractor:
         else:
             target_node = shipment["origin_node"]
 
-        node_density, queue_util, detour_idx = self.get_node_congestion(target_node, projected_start_ts)
+        # Telemetry is only observable up to the inspection time; projected (future) stage starts
+        # must not read realized congestion from after as_of_ts.
+        lookup_ts = min(projected_start_ts, as_of_ts) if as_of_ts is not None else projected_start_ts
+        node_density, queue_util, detour_idx = self.get_node_congestion(target_node, lookup_ts)
         littles_law_proxy = queue_util / max(0.01, (1.0 - min(0.95, queue_util)))
 
         # Scheduled duration baseline for congestion interaction
@@ -294,14 +340,16 @@ class FeatureExtractor:
         congestion_x_dwell = node_density * stage_sched_dur
 
         # Tier 4: Route & Carrier Context
-        route_priors = self.route_stats.get(shipment["route_id"], self.global_priors)
+        if exclude_shipment_id is not None:
+            route_priors = self._route_prior(shipment["route_id"], exclude_shipment_id)
+            carrier_score = self._carrier_prior(shipment.get("carrier_id"), exclude_shipment_id)
+        else:
+            route_priors = self.route_stats.get(shipment["route_id"], self.global_priors)
+            carrier_score = self.carrier_reliability_map.get(
+                shipment.get("carrier_id"), self.global_priors["sla_on_time_rate"]
+            )
         route_hist_delay = route_priors["mean_delay"]
         route_cv = route_priors["duration_cv"]
-
-        carrier_score = self.carrier_reliability_map.get(
-            shipment.get("carrier_id"),
-            self.global_priors["sla_on_time_rate"]
-        )
 
         if stage_type is not None:
             is_dwell = 1.0 if str(stage_type).upper() == "DWELL" else 0.0
@@ -379,7 +427,8 @@ class FeatureExtractor:
                     target_stage_seq=k,
                     projected_start_ts=proj_start,
                     target_stage_sched_duration=float(target_stage["scheduled_duration_hours"]),
-                    stage_type=target_stage.get("stage_type")
+                    stage_type=target_stage.get("stage_type"),
+                    exclude_shipment_id=s_id
                 )
 
                 feat["shipment_id"] = s_id

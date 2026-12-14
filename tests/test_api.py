@@ -518,13 +518,16 @@ def test_sla_breach_classifier_calibration_and_brier_score():
         data = json.load(f)
 
     overall = data["overall_sla_breach_classifier"]
-    assert overall["brier_score"] < 0.090, f"Brier score {overall['brier_score']} exceeds 0.090 threshold"
-    assert overall["roc_auc"] > 0.97, f"ROC-AUC {overall['roc_auc']} below 0.97 threshold"
+    # Thresholds are anchored to the leakage-free evaluation: Brier must clearly beat the
+    # climatology baseline p(1-p) at a ~34% breach rate (~0.224), and AUC must beat the naive
+    # delay/allowance rule (~0.83).
+    assert overall["brier_score"] < 0.15, f"Brier score {overall['brier_score']} exceeds 0.15 threshold"
+    assert overall["roc_auc"] > 0.90, f"ROC-AUC {overall['roc_auc']} below 0.90 threshold"
 
     for h_name, h_metrics in data["horizons"].items():
         h_clf = h_metrics["sla_breach_classifier"]
-        assert h_clf["brier_score"] < 0.095, f"{h_name} Brier score {h_clf['brier_score']} exceeds 0.095"
-        assert h_clf["roc_auc"] > 0.95, f"{h_name} ROC-AUC {h_clf['roc_auc']} below 0.95"
+        assert h_clf["brier_score"] < 0.16, f"{h_name} Brier score {h_clf['brier_score']} exceeds 0.16"
+        assert h_clf["roc_auc"] > 0.90, f"{h_name} ROC-AUC {h_clf['roc_auc']} below 0.90"
 
 
 def test_fastapi_security_headers_middleware(client):

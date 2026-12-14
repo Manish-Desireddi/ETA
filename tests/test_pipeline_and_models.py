@@ -314,3 +314,22 @@ def test_zero_stage1_actuals_leakage_in_evaluation():
     for s in stages[:50]:
         # Stage 1 origin stage must always have alpha_k == 1.0 and 0.0 accumulated delay prior
         assert s["alpha_k"] == 1.0, f"Stage 1 alpha_k was {s['alpha_k']} != 1.0"
+
+def test_target_encoding_is_out_of_fold_not_leave_one_out():
+    # LOO encodings shift opposite to a row's own label and are decodable by trees. Out-of-fold
+    # priors must be identical for every shipment of the same fold on the same route/carrier.
+    from src.data.features import FeatureExtractor
+    fe = FeatureExtractor()
+    conn = get_db_connection(read_only=True)
+    rows = conn.execute("SELECT shipment_id, route_id, carrier_id FROM shipments").fetchall()
+    conn.close()
+    seen = {}
+    for sid, route, carrier in rows:
+        if sid not in fe._ship_fold:
+            continue
+        key = (fe._ship_fold[sid], route, carrier)
+        val = (fe._route_prior(route, sid)["mean_delay"], fe._carrier_prior(carrier, sid))
+        if key in seen:
+            assert seen[key] == val
+        seen[key] = val
+    assert len(seen) > 0
