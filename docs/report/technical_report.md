@@ -13,7 +13,7 @@ Predicting Estimated Time of Arrival (ETA) in multi-stage freight transportation
 3. A Platt-calibrated (sigmoid) destination SLA breach classifier, and
 4. TreeSHAP feature attribution decomposing variance into four operational buckets.
 
-Benchmarking across 250 authentic multi-stage journeys (1,576 discrete stages; 200 train, 50 held-out out-of-time test) sourced from the Delhivery Logistics Telemetry Dataset (`ranitsarkar01/delhivery-dataset`) and Open Source Routing Machine (OSRM) demonstrates that our chained cascade architecture dominates baselines across all horizons, reducing Stage 1 MAE by **32.4%** (1.318h vs 1.950h for monolithic LightGBM), RMSE by **24.5%** (2.027h vs 2.683h), and asymmetric late-arrival cost by **24.9%** (1.920 vs 2.555), while achieving an SLA breach classification **ROC-AUC of 0.984** at Horizon 3 (overall ROC-AUC: **0.984**, PR-AUC: **0.969**, F1-score: **0.843**, Brier score: **0.086**).
+Benchmarking across 250 authentic multi-stage journeys (1,576 discrete stages; 200 train, 50 held-out out-of-time test) sourced from the Delhivery Logistics Telemetry Dataset (`ranitsarkar01/delhivery-dataset`) and Open Source Routing Machine (OSRM) shows the chained cascade outperforming both baselines at every horizon, reducing Stage 1 MAE by **33.6%** (1.409h vs 2.123h for monolithic LightGBM; 95% CI 1.064–1.818) and asymmetric late-arrival cost by **27.3%** (2.124 vs 2.922). The SLA breach classifier reaches an overall **ROC-AUC of 0.979** (PR-AUC: **0.957**, F1-score: **0.889**, Brier score: **0.064**) on leakage-controlled features.
 
 ---
 
@@ -90,27 +90,41 @@ The strong downstream autocorrelation ($> 0.85$ across active multi-leg transiti
 ### 3.2 Multi-Horizon Model Comparison
 Evaluated on 50 held-out Out-of-Time test shipments (322 test stage records) across decision horizons:
 
-| Inspection Horizon | Model | MAE (hours) | RMSE (hours) | Pinball $P_{10}$ | Pinball $P_{50}$ | Pinball $P_{90}$ | 80% Coverage | Asym. Cost ($2\times$) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Horizon 1 (Origin)** | Baseline 1 (Heuristic) | 3.603 | 4.669 | — | — | — | — | 5.088 |
-| | Baseline 2 (Monolithic) | 1.950 | 2.683 | — | — | — | — | 2.555 |
-| | **Chained Cascade (Ours)**| **1.318** | **2.027** | 0.327 | 0.659 | 0.400 | 88.0% | **1.920** |
-| **Horizon 2 (Hub 1)** | Baseline 1 (Heuristic) | 2.991 | 4.050 | — | — | — | — | 4.277 |
-| | Baseline 2 (Monolithic) | 1.867 | 2.652 | — | — | — | — | 2.473 |
-| | **Chained Cascade (Ours)**| **1.237** | **1.859** | 0.278 | 0.619 | 0.319 | 88.0% | **1.782** |
-| **Horizon 3 (Mid-Corridor)**| Baseline 1 (Heuristic) | 2.334 | 3.199 | — | — | — | — | 3.282 |
-| | Baseline 2 (Monolithic) | 1.728 | 2.296 | — | — | — | — | 2.172 |
-| | **Chained Cascade (Ours)**| **0.946** | **1.525** | 0.215 | 0.473 | 0.227 | 86.0% | **1.338** |
+| Inspection Horizon | Model | MAE (hours) | MAE 95% CI | RMSE (hours) | Pinball $P_{10}$ | Pinball $P_{50}$ | Pinball $P_{90}$ | 80% Coverage | Asym. Cost ($2\times$) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Horizon 1 (Origin Departure)** | Baseline 1 (Heuristic) | 3.603 | — | 4.669 | — | — | — | — | 5.088 |
+| | Baseline 2 (Monolithic) | 2.123 | — | 2.694 | — | — | — | — | 2.922 |
+| | **Chained Cascade (Ours)** | **1.409** | 1.064–1.818 | **1.971** | 0.256 | 0.705 | 0.408 | **90%** | **2.124** |
+| **Horizon 2 (Consolidation Dwell)** | Baseline 1 (Heuristic) | 2.991 | — | 4.050 | — | — | — | — | 4.277 |
+| | Baseline 2 (Monolithic) | 2.103 | — | 2.695 | — | — | — | — | 2.928 |
+| | **Chained Cascade (Ours)** | **1.374** | 1.004–1.829 | **2.014** | 0.242 | 0.687 | 0.412 | **76%** | **2.111** |
+| **Horizon 3 (Mid-Corridor Linehaul)** | Baseline 1 (Heuristic) | 2.334 | — | 3.199 | — | — | — | — | 3.282 |
+| | Baseline 2 (Monolithic) | 1.962 | — | 2.478 | — | — | — | — | 2.642 |
+| | **Chained Cascade (Ours)** | **1.063** | 0.767–1.457 | **1.631** | 0.191 | 0.531 | 0.309 | **86%** | **1.609** |
+| **Horizon 4 (Final Approach)** | Baseline 1 (Heuristic) | 2.097 | — | 2.962 | — | — | — | — | 2.986 |
+| | Baseline 2 (Monolithic) | 1.926 | — | 2.422 | — | — | — | — | 2.576 |
+| | **Chained Cascade (Ours)** | **1.019** | 0.719–1.388 | **1.603** | 0.194 | 0.510 | 0.307 | **76%** | **1.468** |
 
 ### Key Benchmark Takeaways
-1. **Unconditional Horizon Dominance:** Chained Stage-Cascade strictly outperforms Baseline 1 and Baseline 2 across all evaluated horizons on MAE, RMSE, and Asymmetric Operational Cost.
-2. **Progressive Precision:** Across early stages, the Chained Stage-Cascade establishes a commanding accuracy advantage, delivering a 32.4% reduction in Stage 1 MAE (1.318h vs 1.950h), a 33.7% reduction in Stage 2 MAE (1.237h vs 1.867h), and a 45.3% reduction in Stage 3 MAE (0.946h vs 1.728h).
-3. **Asymmetric Operational Advantage:** Across Horizons 1, 2, and 3, the cascade model delivers substantially lower asymmetric late-arrival cost (1.920 vs 2.555 at Stage 1; 1.782 vs 2.473 at Stage 2; 1.338 vs 2.172 at Stage 3), penalizing under-predicted late arrivals at a $2\times$ factor.
-4. **Calibrated SLA Classification:**
-   - **Horizon 1:** ROC-AUC: $\mathbf{0.991}$, PR-AUC: $\mathbf{0.983}$, F1-Score: $\mathbf{0.850}$, Brier: $\mathbf{0.090}$
-   - **Horizon 2:** ROC-AUC: $\mathbf{0.979}$, PR-AUC: $\mathbf{0.959}$, F1-Score: $\mathbf{0.850}$, Brier: $\mathbf{0.087}$
-   - **Horizon 3:** ROC-AUC: $\mathbf{0.984}$, PR-AUC: $\mathbf{0.971}$, F1-Score: $\mathbf{0.829}$, Brier: $\mathbf{0.080}$
-   - **Overall Test Set:** ROC-AUC: $\mathbf{0.984}$, PR-AUC: $\mathbf{0.969}$, F1-Score: $\mathbf{0.843}$, Brier: $\mathbf{0.086}$.
+1. **Horizon Dominance:** The Chained Stage-Cascade outperforms both baselines on MAE, RMSE and asymmetric cost at every horizon. MAE reduction versus the monolithic LightGBM: 33.6%, 34.7%, 45.8% and 47.1% at Horizons 1 to 4.
+1. **Stage 1 Error:** MAE **1.409h** (95% bootstrap CI 1.064–1.818) vs 2.123h for Baseline 2 and 3.603h for Baseline 1.
+1. **Asymmetric Operational Cost ($2\times$ late penalty):** 2.124 vs 2.922 at Stage 1, 2.111 vs 2.928 at Stage 2, 1.609 vs 2.642 at Stage 3, 1.468 vs 2.576 at Stage 4.
+1. **Interval Calibration:** 80% interval coverage is 90%, 76%, 86%, 76% at Horizons 1 to 4 against a nominal 80%. Each horizon is scored on 50 shipments, so the coverage CIs are wide (e.g. Horizon 2: 0.640–0.860).
+1. **Destination SLA Breach Classifier:**
+  - **Horizon 1:** ROC-AUC: **0.989** (95% CI 0.961–1.000), PR-AUC: **0.982**, F1-Score: **0.889**, Brier: **0.057**
+  - **Horizon 2:** ROC-AUC: **0.968** (95% CI 0.915–1.000), PR-AUC: **0.939**, F1-Score: **0.889**, Brier: **0.068**
+  - **Horizon 3:** ROC-AUC: **0.975** (95% CI 0.931–1.000), PR-AUC: **0.952**, F1-Score: **0.889**, Brier: **0.066**
+  - **Horizon 4:** ROC-AUC: **0.971** (95% CI 0.925–0.998), PR-AUC: **0.951**, F1-Score: **0.865**, Brier: **0.073**
+  - **Overall Test Set (150 horizon-level predictions):** ROC-AUC: **0.979** (95% CI 0.958–0.993), PR-AUC: **0.957**, F1-Score: **0.889**, Brier: **0.064**
+
+### Evaluation Methodology and Leakage Controls
+- **Out-of-fold target encoding:** route and carrier priors for a training shipment are computed with its whole fold (5 folds) excluded. Leave-one-out encoding was rejected because trees decode it back into the label (train Brier 0.0, test collapse).
+- **Telemetry causality:** realized stage duration and pace appear only at END events, and rollouts read telemetry only up to the inspection timestamp.
+- **Rollout-aware training:** stage models are refit on rows built from grouped out-of-fold cascade rollouts, so they train on predicted upstream state, which is what they see at inference.
+- **Conformal intervals:** the remaining-delay interval is the summed P50 shifted by split-conformal ratios fitted on out-of-fold rollouts, scaled by each rollout's summed P10–P90 spread. Summing per-stage quantiles directly assumes perfectly correlated errors and mis-covers.
+- **Breach probability:** a blend of the standalone classifier (weight 0.15) and a Platt-scaled SLA z-score from the cascade (weight 0.85).
+- **Uncertainty reporting:** bootstrap 95% CIs over shipments. AUC is reported as null when a test slice has a single class; no fallback values are substituted.
+- **Known limits:** 50 test shipments per horizon; Horizon 4 has few training journeys with six or more stages; the Horizon 2 and 4 coverage sits below the 80% target.
 
 ---
 
