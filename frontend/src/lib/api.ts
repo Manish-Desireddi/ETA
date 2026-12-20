@@ -1,7 +1,7 @@
 /**
  * Safe API client for CascadeETA frontend.
  * Guards against raw HTML proxy errors (e.g. 502/504 Bad Gateway from Next.js rewrites
- * when FastAPI backend on port 8000 is down) and parses JSON responses safely.
+ * when FastAPI backend on port 8080 is down) and parses JSON responses safely.
  * Authored and engineered by Manish Kumar Desireddi.
  */
 

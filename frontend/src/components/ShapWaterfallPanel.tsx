@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { BarChart3, Clock, ShieldAlert, TrendingUp, TrendingDown, Info } from "lucide-react";
+import { BarChart3, ShieldAlert, TrendingUp, TrendingDown, Info } from "lucide-react";
 import { formatDelayHours, formatFeatureName } from "../lib/formatters";
 
 export interface ShapBreakdown {

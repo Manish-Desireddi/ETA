@@ -533,6 +533,8 @@ def test_sla_breach_classifier_calibration_and_brier_score():
 def test_fastapi_security_headers_middleware(client):
     response = client.get("/api/health")
     assert response.status_code == 200
+    assert "Strict-Transport-Security" not in response.headers
+    response = client.get("/api/health", headers={"x-forwarded-proto": "https"})
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Frame-Options"] == "DENY"
     assert response.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"

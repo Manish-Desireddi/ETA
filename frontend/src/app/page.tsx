@@ -225,7 +225,15 @@ export default function DashboardPage() {
         hasHydratedInitialRef.current = true;
         const urlTarget = hydratedFromUrlRef.current?.shipment;
         const matchingShipment = urlTarget ? data.find((s) => s.shipment_id === urlTarget) : null;
-        const activeShipment = matchingShipment || data[0];
+        // Open on the highest-risk live shipment so the first view shows the product's point.
+        const riskRank: Record<string, number> = { CRITICAL: 0, ELEVATED: 1, LOW: 2, "NO RISK": 3 };
+        const topRisk = [...data].sort(
+          (a, b) =>
+            Number(b.status === "IN_TRANSIT") - Number(a.status === "IN_TRANSIT") ||
+            (riskRank[a.risk_tier] ?? 4) - (riskRank[b.risk_tier] ?? 4) ||
+            b.total_delay_hours - a.total_delay_hours
+        )[0];
+        const activeShipment = matchingShipment || topRisk;
 
         setSelectedShipmentId(activeShipment.shipment_id);
 

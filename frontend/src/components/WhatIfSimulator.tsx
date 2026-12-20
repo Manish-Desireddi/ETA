@@ -148,7 +148,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
               className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5"
             >
               <Clock className="w-3.5 h-3.5 text-[var(--risk-elevated)] shrink-0" aria-hidden="true" />
-              Hub Inbound Processing &amp; Cutoff Dwell Offset
+              Dwell Offset (each remaining hub dwell stage)
             </label>
             <span className="font-mono font-bold text-[var(--risk-elevated)]">
               {dwellOffset > 0 ? `+${dwellOffset.toFixed(1)}h` : `${dwellOffset.toFixed(1)}h`}
