@@ -12,14 +12,16 @@ class ShipmentSummary(BaseModel):
     route_id: str
     origin_node: str
     destination_node: str
+    origin_name: str
+    destination_name: str
     status: str
     scheduled_departure_ts: str
     scheduled_arrival_ts: str
     total_scheduled_duration_hours: float
-    total_actual_duration_hours: float
+    total_actual_duration_hours: Optional[float] = Field(None, description="Null until the shipment arrives")
     total_delay_hours: float
     sla_target_hours: float
-    sla_breached: bool
+    sla_breached: Optional[bool] = Field(None, description="Null until the shipment arrives")
     risk_tier: str # 'NO RISK', 'LOW', 'ELEVATED', 'CRITICAL'
     current_stage_sequence: int
     total_stages: int = Field(default=5, description="Total stage count for this multi-leg journey")
@@ -32,6 +34,8 @@ class StageDetail(BaseModel):
     stage_type: str # 'TRANSIT' or 'DWELL'
     from_node: str
     to_node: str
+    from_name: str
+    to_name: str
     scheduled_start_ts: str
     scheduled_end_ts: str
     actual_start_ts: str

@@ -382,7 +382,7 @@ def test_shipment_summary_includes_total_stages_and_in_transit_boundary(client):
         assert s["total_stages"] >= 5
         if s["status"] == "IN_TRANSIT":
             assert s["current_stage_sequence"] < s["total_stages"]
-            assert s["current_stage_sequence"] >= 2
+            assert s["current_stage_sequence"] >= 1
         elif s["status"] == "COMPLETED":
             assert s["current_stage_sequence"] == s["total_stages"]
 
@@ -411,17 +411,35 @@ def test_cascade_endpoint_includes_total_stages(client):
         assert c_data["shipment"]["total_stages"] == c_data["total_stages"]
 
 
-def test_all_database_shipments_have_distinct_corridors():
-    import duckdb
-    from src.config import settings
-    conn = duckdb.connect(str(settings.database_path), read_only=True)
-    try:
-        rows = conn.execute("SELECT shipment_id, origin_node, destination_node FROM shipments").fetchall()
-        assert len(rows) == 250, f"Expected 250 shipments, found {len(rows)}"
-        for s_id, orig, dest in rows:
-            assert orig != dest, f"Shipment {s_id} has identical origin and destination: {orig}"
-    finally:
-        conn.close()
+def test_in_transit_responses_do_not_reveal_the_outcome(client):
+    live = client.get("/api/shipments?status=IN_TRANSIT&limit=20").json()
+    assert live
+    for s in live:
+        assert s["sla_breached"] is None and s["total_actual_duration_hours"] is None
+        known = s["current_stage_sequence"]
+        # Asking for a later horizon or explanation must not unlock future scans.
+        body = client.get(f"/api/shipments/{s['shipment_id']}/cascade?inspection_stage=99").json()
+        assert body["inspection_stage"] == known
+        assert body["shipment"]["sla_breached"] is None
+        assert all(st["status"] == "PREDICTED" for st in body["stages"] if st["stage_sequence"] > known)
+        exp = client.get(
+            f"/api/shipments/{s['shipment_id']}/explain?stage_sequence={known + 1}&inspection_stage=99"
+        ).json()
+        assert exp["realized_residual_hours"] is None
+
+
+def test_pending_shipments_are_not_served(client):
+    from src.data.schema import get_db_connection
+    conn = get_db_connection(read_only=True)
+    pending = conn.execute("SELECT shipment_id FROM shipments WHERE status = 'PENDING' LIMIT 1").fetchone()[0]
+    conn.close()
+    assert client.get(f"/api/shipments/{pending}/cascade").status_code == 404
+
+
+def test_timestamps_and_hub_names_come_from_the_feed(client):
+    s = client.get("/api/shipments?limit=1").json()[0]
+    assert s["scheduled_departure_ts"].endswith("+05:30")
+    assert s["origin_name"] != s["origin_node"]
 
 
 def test_zero_transit_self_loops_in_database():
@@ -437,22 +455,13 @@ def test_zero_transit_self_loops_in_database():
         conn.close()
 
 
-def test_zero_ind000_or_dummy_nodes_in_database():
-    import duckdb
-    from src.config import settings
-    conn = duckdb.connect(str(settings.database_path), read_only=True)
-    try:
-        dummy_stages = conn.execute(
-            "SELECT COUNT(*) FROM shipment_stages WHERE from_node LIKE '%IND000%' OR to_node LIKE '%IND000%' OR from_node LIKE '%000000%' OR to_node LIKE '%000000%'"
-        ).fetchone()[0]
-        assert dummy_stages == 0, f"Found {dummy_stages} dummy IND000/000000 nodes in shipment_stages!"
-
-        dummy_shipments = conn.execute(
-            "SELECT COUNT(*) FROM shipments WHERE origin_node LIKE '%IND000%' OR destination_node LIKE '%IND000%' OR origin_node LIKE '%000000%' OR destination_node LIKE '%000000%'"
-        ).fetchone()[0]
-        assert dummy_shipments == 0, f"Found {dummy_shipments} dummy IND000/000000 nodes in shipments!"
-    finally:
-        conn.close()
+def test_gurgaon_bilaspur_hub_is_kept():
+    # IND000000ACB looks like a placeholder but is the feed's Gurgaon_Bilaspur_HB facility.
+    from src.data.schema import get_db_connection
+    conn = get_db_connection(read_only=True)
+    name = conn.execute("SELECT hub_name FROM hubs WHERE node_id = 'IND000000ACB'").fetchone()
+    conn.close()
+    assert name is not None and name[0].startswith("Gurgaon_Bilaspur")
 
 
 def test_real_tree_shap_populated_in_eta_predictions():
@@ -505,8 +514,7 @@ def test_no_risk_tier_presence_and_early_labels(client):
     no_risk_shipments = [s for s in shipments if s["risk_tier"] == "NO RISK"]
     assert len(no_risk_shipments) > 0
     for s in no_risk_shipments:
-        # NO RISK shipments should have total_delay_hours <= 0.0 or be within on-time SLA bounds
-        assert s["total_delay_hours"] <= 0.5
+        assert s["total_delay_hours"] <= s["sla_target_hours"] - s["total_scheduled_duration_hours"] + 0.05
 
 
 def test_sla_breach_classifier_calibration_and_brier_score():
@@ -518,16 +526,15 @@ def test_sla_breach_classifier_calibration_and_brier_score():
         data = json.load(f)
 
     overall = data["overall_sla_breach_classifier"]
-    # Thresholds are anchored to the leakage-free evaluation: Brier must clearly beat the
-    # climatology baseline p(1-p) at a ~34% breach rate (~0.224), and AUC must beat the naive
-    # delay/allowance rule (~0.83).
-    assert overall["brier_score"] < 0.15, f"Brier score {overall['brier_score']} exceeds 0.15 threshold"
-    assert overall["roc_auc"] > 0.90, f"ROC-AUC {overall['roc_auc']} below 0.90 threshold"
+    # Relative to always predicting the base rate. Lateness is measured against each leg's own
+    # earlier trips, so routine overnight legs no longer count as easy positives.
+    assert overall["brier_score"] < 0.75 * overall["brier_base_rate"]
+    assert overall["roc_auc"] > 0.80, f"ROC-AUC {overall['roc_auc']} below 0.80 threshold"
 
     for h_name, h_metrics in data["horizons"].items():
         h_clf = h_metrics["sla_breach_classifier"]
-        assert h_clf["brier_score"] < 0.16, f"{h_name} Brier score {h_clf['brier_score']} exceeds 0.16"
-        assert h_clf["roc_auc"] > 0.90, f"{h_name} ROC-AUC {h_clf['roc_auc']} below 0.90"
+        assert h_clf["brier_score"] < 0.80 * h_clf["brier_base_rate"], h_name
+        assert h_clf["roc_auc"] > 0.80, f"{h_name} ROC-AUC {h_clf['roc_auc']} below 0.80"
 
 
 def test_fastapi_security_headers_middleware(client):
@@ -565,25 +572,18 @@ def test_counterfactual_simulation_kinematic_parity(client):
     assert diff < 0.05, f"SHAP residual {data['simulated_shap_explanation']['predicted_residual_hours']} differs from stage card {target_stage['duration_residual_hours']}"
 
 
-def test_elevated_risk_tier_secondary_threshold_calibration():
-    from src.api.service import CascadeETAMLService
-    # When breach_prob is low (e.g. 0.08) and p50 delay is 0.7h with 2.0h SLA allowance:
-    # 0.7h < (2.0 * 0.65 = 1.3h), so tier must be LOW, not ELEVATED.
-    prob, tier = CascadeETAMLService._compute_breach_prob_and_tier(
-        p10_total_delay=0.2,
-        p50_total_delay=0.7,
-        p90_total_delay=1.5,
-        sla_allowance=2.0,
-        clf_prob=0.05
-    )
-    assert tier == "LOW", f"Expected LOW for small delay under 65% SLA allowance, got {tier}"
+def test_risk_tier_follows_probability():
+    from src.models.risk import risk_tier
+    assert [risk_tier(p) for p in (0.0, 0.099, 0.10, 0.30, 0.60, 0.99)] == [
+        "NO RISK", "NO RISK", "LOW", "ELEVATED", "CRITICAL", "CRITICAL"
+    ]
 
 
-def test_neutral_simulation_invariance_across_all_250_shipments(client):
-    response = client.get("/api/shipments?limit=300")
+def test_neutral_simulation_invariance_across_in_transit_shipments(client):
+    response = client.get("/api/shipments?status=IN_TRANSIT&limit=300")
     assert response.status_code == 200
     shipments = response.json()
-    assert len(shipments) == 250
+    assert shipments
 
     neutral_payload = {
         "downstream_port_congestion_multiplier": 1.0,
@@ -701,5 +701,15 @@ def test_dwell_reduction_cannot_exceed_scheduled_dwell(client):
     body = client.post(f"/api/shipments/{s_id}/simulate", json={"customs_dwell_offset_hours": -10.0}).json()
     for st in body["simulated_stages"]:
         if st["status"] == "PREDICTED":
-            assert st["actual_duration_hours"] >= 0.19
-            assert st["duration_residual_hours"] >= 0.19 - st["scheduled_duration_hours"] - 0.01
+            assert st["actual_duration_hours"] >= 0.05
+            assert abs(st["scheduled_duration_hours"] + st["duration_residual_hours"] - st["actual_duration_hours"]) < 0.02
+
+
+def test_served_eta_and_delay_agree(client):
+    from datetime import datetime
+    for s in client.get("/api/shipments?status=IN_TRANSIT&limit=30").json():
+        body = client.get(f"/api/shipments/{s['shipment_id']}/cascade").json()
+        eta = datetime.fromisoformat(body["p50_eta_ts"])
+        planned = datetime.fromisoformat(body["shipment"]["scheduled_arrival_ts"])
+        gap = (eta - planned).total_seconds() / 3600.0
+        assert abs(gap - body["p50_total_delay_hours"]) < 0.02, s["shipment_id"]

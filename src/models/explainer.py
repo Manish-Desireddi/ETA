@@ -13,7 +13,7 @@ from typing import Dict, List, Any, Tuple
 import numpy as np
 import shap
 
-from src.models.cascade import FEATURE_COLUMNS, ChainedStageCascadeRegressor
+from src.models.cascade import CENTER_WEIGHTS, FEATURE_COLUMNS, ChainedStageCascadeRegressor
 
 
 BUCKET_MAPPING = {
@@ -44,7 +44,11 @@ BUCKET_MAPPING = {
         "carrier_reliability_score",
         "remaining_schedule_slack_ratio",
         "corridor_detour_index",
-        "sla_allowance"
+        "sla_allowance",
+        "planned_stage_hours",
+        "remaining_planned_hours",
+        "stage_history_mean_residual",
+        "stage_history_recent_residual"
     ]
 }
 
@@ -75,10 +79,10 @@ class StageCascadeTreeShapExplainer:
         """
         Compute blended TreeSHAP values for stage_seq and return individual & bucketed values.
         X_sample: 2D array of shape (1, num_features).
-        Blends 0.50 * P50 + 0.35 * Mean + 0.15 * P90 to match StageQuantileModel.predict_quantiles() exactly.
+        Uses CENTER_WEIGHTS so attributions sum to StageQuantileModel's central estimate.
         """
         # Nearest-stage key resolution fallback for unseen or high stage sequence numbers
-        k_key = stage_seq if stage_seq in self.explainers_p50 else min(self.explainers_p50.keys(), key=lambda x: abs(x - stage_seq))
+        k_key = self.cascade_model.resolve_stage_key(stage_seq)
         exp_p50 = self.explainers_p50[k_key]
         exp_mean = self.explainers_mean[k_key]
         exp_p90 = self.explainers_p90[k_key]
@@ -96,10 +100,10 @@ class StageCascadeTreeShapExplainer:
         ev_p90 = float(exp_p90.expected_value if np.isscalar(exp_p90.expected_value) else exp_p90.expected_value[0])
 
         # Blended SHAP values and base expected value matching calibrated_p50
-        sv_blended = 0.50 * sv_p50 + 0.35 * sv_mean + 0.15 * sv_p90
-        ev_blended = 0.50 * ev_p50 + 0.35 * ev_mean + 0.15 * ev_p90
+        w50, w_mean, w90 = CENTER_WEIGHTS
+        sv_blended = w50 * sv_p50 + w_mean * sv_mean + w90 * sv_p90
+        ev_blended = w50 * ev_p50 + w_mean * ev_mean + w90 * ev_p90
 
-        # Map all 19 features to individual blended SHAP values
         feature_shaps = {col: float(sv_blended[i]) for i, col in enumerate(self.feature_columns)}
 
         # Aggregate into four operational buckets

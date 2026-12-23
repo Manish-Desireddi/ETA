@@ -1,510 +1,411 @@
 """
-Real-World Logistics Data Pipeline for CascadeETA System.
-Ingests authentic multi-stage delivery telemetry from Delhivery (144,867 records),
-supports dataset-agnostic dynamic M-leg / K-stage reconstruction, computes rolling node queue density,
-and runs kinematic monotonicity imputation on authentic missing scans without synthetic artifacts.
+Scan-level data pipeline for CascadeETA.
+
+Every leg in the Delhivery feed carries enough scan data to recover both endpoints of the
+truck movement: `cutoff_timestamp + actual_time` resolves to the same arrival minute on every
+row of a leg, and the earliest cutoff scan is the departure. Transit time and hub dwell are
+therefore both observed; nothing is imputed.
+
+The feed has no published schedule and no contractual SLA. The plan is a typical duration and
+the lateness threshold is a historical percentile; neither uses anything a dispatcher would not
+have known when the trip left.
 Authored and engineered by Manish Kumar Desireddi.
 """
 
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
-from dataclasses import dataclass
-import os
-import datetime
+from typing import Dict, List, Optional, Tuple
 import argparse
+import datetime
+import os
+
 import numpy as np
 import polars as pl
 
-from src.data.schema import get_db_connection, init_database
-from src.data.imputer import KinematicMonotonicityImputer
 from src.config import settings
+from src.data.schema import get_db_connection, init_database
+
+LEG_KEY = ["trip_uuid", "source_center", "destination_center", "od_start_time"]
+OSRM_BAND_EDGES_MIN = (30.0, 120.0, 480.0)
+LATE_PERCENTILE = 80.0
+MIN_BAND_LEGS = 50
+# A leg or hub with this many earlier trips is planned from its own median. Some legs routinely
+# include an overnight hold; without this every ordinary run on them would be labelled late.
+MIN_OWN_HISTORY = 5
+MIN_PLAN_HOURS = 0.05
 
 
 @dataclass
-class ColumnMappingConfig:
-    trip_id: str = "trip_uuid"
-    route_type: str = "route_type"
-    source_node: str = "source_center"
-    dest_node: str = "destination_center"
-    sched_start: str = "od_start_time"
-    sched_end: str = "od_end_time"
-    act_time: str = "actual_time"
-    sched_time: str = "osrm_time"
-    act_dist: str = "actual_distance_to_destination"
-    sched_dist: str = "osrm_distance"
-    is_cutoff: str = "is_cutoff"
-    cutoff_ts: str = "cutoff_timestamp"
+class DurationPlan:
+    """Fallback durations and lateness threshold, fitted on completed training journeys."""
+    pace: Dict[Tuple[str, int], float] = field(default_factory=dict)
+    pace_by_type: Dict[str, float] = field(default_factory=dict)
+    dwell_hours: Dict[str, float] = field(default_factory=dict)
+    late_ratio: float = 0.0
 
 
-def parse_timestamp(val: Any) -> Optional[datetime.datetime]:
-    if val is None:
-        return None
-    if isinstance(val, datetime.datetime):
-        return val.replace(tzinfo=None)
-    val_str = str(val).strip()
-    if not val_str or val_str == "None":
-        return None
-    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
-        try:
-            return datetime.datetime.strptime(val_str[:19], fmt[:19])
-        except ValueError:
-            continue
-    return None
+def _osrm_band() -> pl.Expr:
+    osrm = pl.col("osrm_min")
+    lo, mid, hi = OSRM_BAND_EDGES_MIN
+    return pl.when(osrm < lo).then(0).when(osrm < mid).then(1).when(osrm < hi).then(2).otherwise(3)
+
+
+def load_legs(csv_path: Path) -> pl.DataFrame:
+    """One row per truck movement with observed departure and arrival scans."""
+    ts_cols = ("od_start_time", "cutoff_timestamp")
+    rows = (
+        pl.scan_csv(str(csv_path))
+        .select(LEG_KEY + ["route_type", "route_schedule_uuid", "cutoff_timestamp", "actual_time", "osrm_time"])
+        .with_columns([pl.col(c).str.slice(0, 19).str.to_datetime("%Y-%m-%d %H:%M:%S") for c in ts_cols])
+    )
+    legs = (
+        rows.group_by(LEG_KEY)
+        .agg(
+            pl.col("route_type").first(),
+            pl.col("route_schedule_uuid").first(),
+            pl.col("cutoff_timestamp").min().alias("dep_ts"),
+            pl.col("actual_time").max().alias("transit_min"),
+            pl.col("osrm_time").max().alias("osrm_min"),
+        )
+        .with_columns((pl.col("dep_ts") + pl.duration(minutes=pl.col("transit_min"))).alias("arr_ts"))
+        .sort(["trip_uuid", "dep_ts"])
+        .collect()
+    )
+    legs = legs.with_columns(
+        pl.col("source_center").shift(-1).over("trip_uuid").alias("next_source"),
+        pl.col("dep_ts").shift(-1).over("trip_uuid").alias("next_dep_ts"),
+        _osrm_band().alias("band"),
+    )
+    connected = pl.col("next_source") == pl.col("destination_center")
+    return legs.with_columns(
+        (pl.col("transit_min") / 60.0).alias("transit_h"),
+        pl.when(connected)
+        .then((pl.col("next_dep_ts") - pl.col("arr_ts")).dt.total_seconds() / 3600.0)
+        .alias("dwell_h"),
+        (connected | pl.col("next_source").is_null()).alias("is_connected"),
+    )
+
+
+def load_hubs(csv_path: Path) -> pl.DataFrame:
+    """Facility names exactly as published in the feed; a few facilities have none."""
+    frames = [
+        pl.scan_csv(str(csv_path)).select(pl.col(code).alias("node_id"), pl.col(name).alias("hub_name"))
+        for code, name in (("source_center", "source_name"), ("destination_center", "destination_name"))
+    ]
+    return (
+        pl.concat(frames)
+        .with_columns(pl.when(pl.col("hub_name") == "nan").then(None).otherwise(pl.col("hub_name")).alias("hub_name"))
+        .group_by("node_id")
+        .agg(pl.col("hub_name").drop_nulls().first())
+        .sort("node_id")
+        .collect()
+    )
+
+
+def fit_plan(legs: pl.DataFrame, cutoff_ts: datetime.datetime) -> DurationPlan:
+    """Fallbacks for sparse legs and hubs: median pace over OSRM by vehicle type and distance, median dwell."""
+    done = legs.filter(pl.col("arr_ts") <= cutoff_ts).with_columns(
+        (pl.col("transit_min") / pl.col("osrm_min")).alias("pace")
+    )
+    plan = DurationPlan()
+    for route_type, pace in done.group_by("route_type").agg(pl.col("pace").median()).iter_rows():
+        plan.pace_by_type[route_type] = float(pace)
+    for route_type, band, pace, n in (
+        done.group_by(["route_type", "band"]).agg(pl.col("pace").median(), pl.len()).iter_rows()
+    ):
+        if n >= MIN_BAND_LEGS:
+            plan.pace[(route_type, band)] = float(pace)
+    dwell = legs.filter(pl.col("dwell_h").is_not_null() & (pl.col("next_dep_ts") <= cutoff_ts))
+    for route_type, hours in dwell.group_by("route_type").agg(pl.col("dwell_h").median()).iter_rows():
+        plan.dwell_hours[route_type] = float(hours)
+    return plan
+
+
+def _median_before(keys: List, observed: np.ndarray, hours: np.ndarray, asked: np.ndarray) -> List[Optional[float]]:
+    """
+    Per row, the median of same-key durations observed by the time that row's trip departed; None
+    when fewer than MIN_OWN_HISTORY. A trip never contributes to its own plan, so training and
+    test rows carry the same amount of information.
+    """
+    groups: Dict[object, List[int]] = {}
+    for i, key in enumerate(keys):
+        groups.setdefault(key, []).append(i)
+    out: List[Optional[float]] = [None] * len(keys)
+    for members in groups.values():
+        idx = np.array(members)
+        known = idx[~np.isnan(hours[idx])]
+        known = known[np.argsort(observed[known], kind="stable")]
+        seen = np.searchsorted(observed[known], asked[idx], side="right")
+        durations = hours[known]
+        for i, n in zip(idx, seen):
+            if n >= MIN_OWN_HISTORY:
+                out[i] = float(np.median(durations[:n]))
+    return out
+
+
+def apply_plan(legs: pl.DataFrame, plan: DurationPlan) -> pl.DataFrame:
+    """Typical duration of every leg and hub stop as known when its trip departed."""
+    asked = legs.select(pl.col("dep_ts").min().over("trip_uuid")).to_series().to_numpy()
+    own_transit = _median_before(
+        list(legs.select("source_center", "destination_center").iter_rows()),
+        legs["arr_ts"].to_numpy(), legs["transit_h"].to_numpy(), asked,
+    )
+    own_dwell = _median_before(
+        legs["destination_center"].to_list(),
+        legs["next_dep_ts"].to_numpy(), legs["dwell_h"].fill_null(float("nan")).to_numpy(), asked,
+    )
+    transit, dwell = [], []
+    rows = legs.select("route_type", "band", "osrm_min").iter_rows()
+    for (route_type, band, osrm_min), own_t, own_d in zip(rows, own_transit, own_dwell):
+        if own_t is None:
+            own_t = osrm_min / 60.0 * plan.pace.get((route_type, band), plan.pace_by_type[route_type])
+        transit.append(max(MIN_PLAN_HOURS, own_t))
+        dwell.append(max(MIN_PLAN_HOURS, plan.dwell_hours[route_type] if own_d is None else own_d))
+    return legs.with_columns(pl.Series("plan_transit_h", transit), pl.Series("plan_dwell_h", dwell))
+
+
+def propagation_alpha(seq: int, residual: float, cum_delay: float, prev_cum_delay: float) -> float:
+    """Share of upstream delay carried through a stage; the origin stage has none to carry."""
+    if seq == 1:
+        return 1.0
+    if cum_delay <= 0.05 or residual <= -0.05:
+        return min(0.95, max(0.10, 1.0 + residual / max(1.0, abs(prev_cum_delay))))
+    if cum_delay > 0.10 and residual > 0.05 and prev_cum_delay > 0.05:
+        return max(1.0, min(4.0, cum_delay / max(0.5, prev_cum_delay)))
+    return 1.0
+
+
+def select_journeys(legs: pl.DataFrame, min_legs: int, max_journeys: int) -> List[List[dict]]:
+    """Trips with enough legs and an unbroken scan chain, oldest first."""
+    eligible = (
+        legs.group_by("trip_uuid")
+        .agg(pl.len().alias("n"), pl.col("is_connected").all().alias("ok"), pl.col("dep_ts").min().alias("start"))
+        .filter((pl.col("n") >= min_legs) & pl.col("ok"))
+        .sort(["start", "trip_uuid"])
+    )
+    if max_journeys > 0:
+        eligible = eligible.head(max_journeys)
+    order = eligible["trip_uuid"].to_list()
+    by_trip: Dict[str, List[dict]] = {t: [] for t in order}
+    for row in legs.filter(pl.col("trip_uuid").is_in(order)).sort(["trip_uuid", "dep_ts"]).iter_rows(named=True):
+        by_trip[row["trip_uuid"]].append(row)
+    return [by_trip[t] for t in order]
+
+
+def _stage_specs(trip: List[dict]) -> List[dict]:
+    """Alternating TRANSIT / DWELL stages (K = 2M - 1) from departure scan to final arrival scan."""
+    n_legs = len(trip)
+    specs = []
+    for m, leg in enumerate(trip):
+        name = (
+            "First-leg transit" if m == 0
+            else "Final-leg transit" if m == n_legs - 1
+            else f"Linehaul transit (leg {m + 1})"
+        )
+        specs.append({
+            "stage_name": name, "stage_type": "TRANSIT",
+            "from_node": leg["source_center"], "to_node": leg["destination_center"],
+            "start": leg["dep_ts"], "end": leg["arr_ts"],
+            "actual": leg["transit_h"], "plan": leg["plan_transit_h"],
+        })
+        if m < n_legs - 1:
+            specs.append({
+                "stage_name": f"Hub dwell (stop {m + 1})", "stage_type": "DWELL",
+                "from_node": leg["destination_center"], "to_node": leg["destination_center"],
+                "start": leg["arr_ts"], "end": trip[m + 1]["dep_ts"],
+                "actual": leg["dwell_h"], "plan": leg["plan_dwell_h"],
+            })
+    return specs
+
+
+def build_tables(
+    journeys: List[List[dict]], plan: DurationPlan, cutoff_ts: datetime.datetime
+) -> Tuple[pl.DataFrame, pl.DataFrame]:
+    all_specs = [_stage_specs(trip) for trip in journeys]
+    ratios = []
+    for specs in all_specs:
+        planned = sum(s["plan"] for s in specs)
+        if specs[-1]["end"] <= cutoff_ts:
+            ratios.append((sum(s["actual"] for s in specs) - planned) / planned)
+    plan.late_ratio = max(0.0, float(np.percentile(ratios, LATE_PERCENTILE)))
+
+    shipments, stages = [], []
+    for trip, specs in zip(journeys, all_specs):
+        trip_id = trip[0]["trip_uuid"]
+        plan_clock = specs[0]["start"]
+        cum = 0.0
+        for seq, spec in enumerate(specs, start=1):
+            residual = spec["actual"] - spec["plan"]
+            prev, cum = cum, cum + residual
+            plan_end = plan_clock + datetime.timedelta(hours=spec["plan"])
+            stages.append({
+                "stage_id": f"{trip_id}_STAGE_{seq}", "shipment_id": trip_id, "stage_sequence": seq,
+                "stage_name": spec["stage_name"], "stage_type": spec["stage_type"],
+                "from_node": spec["from_node"], "to_node": spec["to_node"],
+                "scheduled_start_ts": plan_clock, "scheduled_end_ts": plan_end,
+                "actual_start_ts": spec["start"], "actual_end_ts": spec["end"],
+                "scheduled_duration_hours": spec["plan"], "actual_duration_hours": spec["actual"],
+                "duration_residual_hours": residual, "accumulated_delay_hours": cum,
+                "delay_velocity_hours": residual,
+                "alpha_k": propagation_alpha(seq, residual, cum, prev), "is_imputed_flag": False,
+            })
+            plan_clock = plan_end
+        planned = sum(s["plan"] for s in specs)
+        actual = sum(s["actual"] for s in specs)
+        target = planned * (1.0 + plan.late_ratio)
+        shipments.append({
+            "shipment_id": trip_id, "carrier_id": f"DELHIVERY_{trip[0]['route_type'].upper()}",
+            "route_id": trip[0]["route_schedule_uuid"],
+            "origin_node": specs[0]["from_node"], "destination_node": specs[-1]["to_node"],
+            "scheduled_departure_ts": specs[0]["start"], "scheduled_arrival_ts": plan_clock,
+            "sla_target_hours": target,
+            "actual_departure_ts": specs[0]["start"], "actual_arrival_ts": specs[-1]["end"],
+            "total_scheduled_duration_hours": planned, "total_actual_duration_hours": actual,
+            "total_delay_hours": actual - planned, "sla_breached": actual > target,
+            "total_stages": len(specs),
+        })
+    return pl.DataFrame(shipments), pl.DataFrame(stages)
+
+
+def assign_replay_status(
+    shipments: pl.DataFrame, stages: pl.DataFrame, cutoff_ts: datetime.datetime
+) -> Tuple[pl.DataFrame, datetime.datetime]:
+    """
+    Freeze the feed at one instant after the training window and derive each status from it.
+    The instant with the most trucks on the road is used so the replay has a full board. Trips
+    without a completed stage by then are PENDING: there is no scan to forecast from yet.
+    """
+    first_end = stages.filter(pl.col("stage_sequence") == 1).select("shipment_id", pl.col("actual_end_ts").alias("first"))
+    live = shipments.join(first_end, on="shipment_id").filter(pl.col("scheduled_departure_ts") > cutoff_ts)
+    starts = np.sort(live["first"].to_numpy())
+    ends = np.sort(live["actual_arrival_ts"].to_numpy())
+    active = np.searchsorted(starts, starts, side="right") - np.searchsorted(ends, starts, side="right")
+    clock = starts[int(np.argmax(active))].astype("datetime64[us]").item()
+
+    done = (
+        stages.filter(pl.col("actual_end_ts") <= clock)
+        .group_by("shipment_id").agg(pl.len().cast(pl.Int64).alias("current_stage_sequence"))
+    )
+    shipments = shipments.join(done, on="shipment_id", how="left").with_columns(
+        pl.col("current_stage_sequence").fill_null(0)
+    ).with_columns(
+        pl.when(pl.col("actual_arrival_ts") <= clock).then(pl.lit("COMPLETED"))
+        .when(pl.col("current_stage_sequence") > 0).then(pl.lit("IN_TRANSIT"))
+        .otherwise(pl.lit("PENDING")).alias("status")
+    )
+    return shipments.sort(["scheduled_departure_ts", "shipment_id"]), clock
+
+
+def build_node_telemetry(legs: pl.DataFrame, nodes: List[str], cutoff_ts: datetime.datetime) -> pl.DataFrame:
+    """Trailing-24h hub load from every truck in the feed, not only the modelled journeys."""
+    window = np.timedelta64(24, "h")
+    cutoff = np.datetime64(cutoff_ts)
+    wanted = legs.filter(pl.col("destination_center").is_in(nodes)).with_columns(
+        (pl.col("transit_h") / pl.col("plan_transit_h")).alias("pace")
+    )
+    frames = []
+    for (node,), grp in wanted.group_by(["destination_center"]):
+        grp = grp.sort("arr_ts")
+        arr = grp["arr_ts"].to_numpy()
+        pace = np.concatenate([[0.0], np.cumsum(grp["pace"].to_numpy())])
+        dw = grp.filter(pl.col("dwell_h").is_not_null()).sort("next_dep_ts")
+        dep = dw["next_dep_ts"].to_numpy()
+        dwell = np.concatenate([[0.0], np.cumsum(dw["dwell_h"].to_numpy())])
+
+        events = np.unique(np.concatenate([arr, dep]))
+        hi, lo = np.searchsorted(arr, events, "right"), np.searchsorted(arr, events - window, "right")
+        dhi, dlo = np.searchsorted(dep, events, "right"), np.searchsorted(dep, events - window, "right")
+        count, n_dep = hi - lo, dhi - dlo
+        in_train = events <= cutoff
+        busy = float(np.percentile(count[in_train], 95)) if in_train.any() else float(count.max())
+        frames.append(pl.DataFrame({
+            "node_id": [node] * len(events),
+            "timestamp": events,
+            "active_shipments_24h": count,
+            "avg_dwell_hours_24h": (dwell[dhi] - dwell[dlo]) / np.maximum(n_dep, 1),
+            "queue_utilization_ratio": np.minimum(0.95, count / max(1.0, busy)),
+            "pace_ratio_24h": np.where(count > 0, (pace[hi] - pace[lo]) / np.maximum(count, 1), 1.0),
+        }))
+    out = pl.concat(frames).sort(["node_id", "timestamp"])
+    return out.with_columns(
+        (pl.col("node_id") + "_" + pl.col("timestamp").dt.strftime("%Y%m%d%H%M%S%f")).alias("record_id")
+    )
+
+
+def build_stage_history(legs: pl.DataFrame) -> pl.DataFrame:
+    """Realized residual per corridor / hub stamped with the time it became known."""
+    transit = legs.select(
+        ("T|" + pl.col("source_center") + "|" + pl.col("destination_center")).alias("history_key"),
+        pl.col("arr_ts").alias("observed_ts"),
+        (pl.col("transit_h") - pl.col("plan_transit_h")).alias("residual_hours"),
+    )
+    dwell = legs.filter(pl.col("dwell_h").is_not_null()).select(
+        ("D|" + pl.col("destination_center")).alias("history_key"),
+        pl.col("next_dep_ts").alias("observed_ts"),
+        (pl.col("dwell_h") - pl.col("plan_dwell_h")).alias("residual_hours"),
+    )
+    return pl.concat([transit, dwell]).sort(["history_key", "observed_ts"])
+
+
+def _insert(conn, table: str, frame: pl.DataFrame) -> None:
+    arrow = frame.to_arrow()  # noqa: F841 - resolved by DuckDB's replacement scan
+    cols = ", ".join(frame.columns)
+    conn.execute(f"INSERT INTO {table} ({cols}) SELECT {cols} FROM arrow")
 
 
 def run_pipeline(
     csv_path: Optional[Path] = None,
     db_path: Optional[Path] = None,
     target_journeys: Optional[int] = None,
-    config: Optional[ColumnMappingConfig] = None
+    train_quantile: float = 0.80,
 ) -> None:
-    if csv_path is None:
-        csv_path = settings.raw_csv_path
-    if db_path is None:
-        db_path = settings.database_path
-    if target_journeys is None:
-        target_journeys = settings.cascade_target_journeys
-    if config is None:
-        config = ColumnMappingConfig()
+    csv_path = Path(csv_path or settings.raw_csv_path)
+    db_path = Path(db_path or settings.database_path)
+    max_journeys = settings.cascade_target_journeys if target_journeys is None else target_journeys
 
-    print(f"Loading authentic logistics telemetry from {csv_path} (Target: {target_journeys} journeys, Min Legs: {settings.min_journey_legs})...")
-    init_database(db_path)
+    legs = load_legs(csv_path)
+    journeys = select_journeys(legs, settings.min_journey_legs, max_journeys)
+    departures = pl.Series([trip[0]["dep_ts"] for trip in journeys])
+    cutoff_ts = departures.quantile(train_quantile, interpolation="lower")
 
-    # 1. Ingest raw telemetry using ColumnMappingConfig
-    cols_to_scan = [
-        config.trip_id,
-        config.route_type,
-        config.source_node,
-        config.dest_node,
-        config.sched_start,
-        config.sched_end,
-        config.act_time,
-        config.sched_time,
-        config.is_cutoff,
-        config.cutoff_ts,
-        config.act_dist,
-        config.sched_dist
-    ]
+    plan = fit_plan(legs, cutoff_ts)
+    legs = apply_plan(legs, plan)
+    journeys = select_journeys(legs, settings.min_journey_legs, max_journeys)
+    shipments, stages = build_tables(journeys, plan, cutoff_ts)
+    shipments, replay_ts = assign_replay_status(shipments, stages, cutoff_ts)
+    nodes = pl.concat([stages["from_node"], stages["to_node"]]).unique().to_list()
 
-    df_raw = pl.scan_csv(str(csv_path)).select(cols_to_scan).collect()
-
-    # Filter out immediate self-loop telemetry records and purge dummy placeholder facility codes
-    df_raw = df_raw.filter(
-        (pl.col(config.source_node) != pl.col(config.dest_node))
-        & (pl.col(config.source_node).str.starts_with("IND000").not_())
-        & (pl.col(config.dest_node).str.starts_with("IND000").not_())
-        & (pl.col(config.source_node).str.contains("000000").not_())
-        & (pl.col(config.dest_node).str.contains("000000").not_())
+    # Build beside the live file and swap, so a failed run never leaves a half-written database.
+    staging = db_path.with_suffix(".building")
+    staging.unlink(missing_ok=True)
+    init_database(staging)
+    conn = get_db_connection(staging, read_only=False)
+    try:
+        _insert(conn, "shipments", shipments.drop("total_stages"))
+        _insert(conn, "shipment_stages", stages)
+        _insert(conn, "node_telemetry", build_node_telemetry(legs, nodes, cutoff_ts))
+        _insert(conn, "stage_history", build_stage_history(legs))
+        _insert(conn, "hubs", load_hubs(csv_path).filter(pl.col("node_id").is_in(nodes)))
+        conn.executemany("INSERT INTO pipeline_metadata VALUES (?, ?)", [
+            ("train_cutoff_ts", cutoff_ts.isoformat()),
+            ("replay_ts", replay_ts.isoformat()),
+            ("late_ratio", repr(plan.late_ratio)),
+        ])
+        counts = conn.execute("SELECT status, COUNT(*) FROM shipments GROUP BY 1 ORDER BY 1").fetchall()
+    finally:
+        conn.close()
+    os.replace(staging, db_path)
+    print(
+        f"Built {len(shipments)} journeys / {len(stages)} stages from {len(legs)} legs; "
+        f"train cutoff {cutoff_ts}, replay clock {replay_ts}, status {dict(counts)}, "
+        f"late threshold +{plan.late_ratio:.0%} over plan."
     )
-
-    # Aggregate by trip and physical corridor segment
-    legs_df = df_raw.group_by([config.trip_id, config.source_node, config.dest_node]).agg([
-        pl.col(config.route_type).first().alias("route_type"),
-        pl.col(config.sched_start).min().alias("leg_start"),
-        pl.col(config.sched_end).max().alias("leg_end"),
-        pl.col(config.act_time).max().alias("act_time_min"),
-        pl.col(config.sched_time).max().alias("osrm_time_min"),
-        pl.col(config.act_dist).max().alias("act_dist_km"),
-        pl.col(config.sched_dist).max().alias("osrm_dist_km"),
-        pl.col(config.is_cutoff).any().alias("has_cutoff")
-    ]).sort([config.trip_id, "leg_start"])
-
-    # Filter candidate trips with at least MIN_JOURNEY_LEGS distinct legs (guaranteeing K = 2M - 1 >= 5 stages)
-    trip_counts = legs_df.group_by(config.trip_id).len().filter(pl.col("len") >= settings.min_journey_legs)
-    qualifying_trip_ids = set(trip_counts[config.trip_id].to_list())
-    print(f"Found {len(qualifying_trip_ids)} authentic candidate trips with >= {settings.min_journey_legs} distinct legs.")
-
-    selected_legs = legs_df.filter(pl.col(config.trip_id).is_in(list(qualifying_trip_ids)))
-
-    legs_by_trip: Dict[str, List[Dict[str, Any]]] = {}
-    for row in selected_legs.iter_rows(named=True):
-        legs_by_trip.setdefault(row[config.trip_id], []).append(row)
-
-    # Extract valid chronological journeys, enforcing non-circular distinct origin/destination hubs
-    candidate_trips = []
-    for t_id, legs in legs_by_trip.items():
-        valid_legs = []
-        for leg in legs:
-            # Skip self-loop segments
-            if leg[config.source_node] == leg[config.dest_node]:
-                continue
-            t_s = parse_timestamp(leg["leg_start"])
-            t_e = parse_timestamp(leg["leg_end"])
-            if t_s and t_e and t_e > t_s:
-                valid_legs.append({**leg, "dt_start": t_s, "dt_end": t_e})
-
-        valid_legs.sort(key=lambda x: x["dt_start"])
-        if len(valid_legs) < settings.min_journey_legs:
-            continue
-
-        # Enforce distinct physical origin and destination hubs (no circular return trips)
-        orig_facility = valid_legs[0][config.source_node]
-        dest_facility = valid_legs[-1][config.dest_node]
-        if orig_facility == dest_facility:
-            continue
-
-        candidate_trips.append((t_id, valid_legs))
-
-    # Prioritize distinct inter-regional corridors (first 6 PIN characters differ), then sort chronologically
-    inter_regional = [item for item in candidate_trips if item[1][0][config.source_node][:6] != item[1][-1][config.dest_node][:6]]
-    intra_regional = [item for item in candidate_trips if item[1][0][config.source_node][:6] == item[1][-1][config.dest_node][:6]]
-
-    inter_regional.sort(key=lambda x: x[1][0]["dt_start"])
-    intra_regional.sort(key=lambda x: x[1][0]["dt_start"])
-
-    # Build final pool strictly limited to target_journeys (250) and sorted chronologically
-    ordered_pool = inter_regional + intra_regional
-    parsed_trips = ordered_pool[:target_journeys]
-    parsed_trips.sort(key=lambda x: x[1][0]["dt_start"])
-
-    # Establish strict 80% out-of-time training window before fitting empirical distributions
-    n_total_trips = len(parsed_trips)
-    n_train = int(n_total_trips * 0.80)
-    train_trips = parsed_trips[:n_train]
-    max_train_ts = train_trips[-1][1][0]["dt_start"] if train_trips else None
-    print(f"Total valid journeys: {n_total_trips}. Training window: {len(train_trips)} trips (Cutoff: {max_train_ts})")
-
-    # Collect training stages and positive dwell gaps strictly from training split
-    dwell_gaps_by_seq: Dict[int, List[float]] = {}
-    historical_training_stages: List[Dict[str, Any]] = []
-
-    for _, valid_legs in train_trips:
-        M = len(valid_legs)
-        for m in range(M):
-            leg = valid_legs[m]
-            t_hrs = max(0.2, (leg["act_time_min"] or 30.0) / 60.0)
-            historical_training_stages.append({
-                "stage_type": "TRANSIT",
-                "from_node": leg[config.source_node],
-                "to_node": leg[config.dest_node],
-                "actual_duration_hours": t_hrs
-            })
-
-            if m < M - 1:
-                next_leg = valid_legs[m + 1]
-                gap_hrs = (next_leg["dt_start"] - leg["dt_end"]).total_seconds() / 3600.0
-                dwell_seq = 2 * (m + 1)
-                if gap_hrs > 0.1:
-                    dwell_gaps_by_seq.setdefault(dwell_seq, []).append(gap_hrs)
-                historical_training_stages.append({
-                    "stage_type": "DWELL",
-                    "from_node": leg[config.dest_node],
-                    "actual_duration_hours": max(0.5, gap_hrs) if gap_hrs > 0.1 else 1.8
-                })
-
-    # Compute empirical P25 dwell baselines dynamically for each dwell sequence
-    learned_p25_dwell: Dict[int, float] = {}
-    for seq, gaps in dwell_gaps_by_seq.items():
-        p25_val = float(np.percentile(gaps, 25)) if gaps else 1.5
-        learned_p25_dwell[seq] = max(1.0, round(p25_val, 2))
-    print(f"Computed dynamic empirical P25 scheduled dwell per sequence: {learned_p25_dwell}")
-
-    # Compute corridor duration variability across the training split for dynamic SLA buffers
-    corridor_training_durations: Dict[str, List[float]] = {}
-    training_total_durations: List[float] = []
-
-    for _, valid_legs in train_trips:
-        c_key = f"{valid_legs[0][config.source_node][:4]}_{valid_legs[-1][config.dest_node][:4]}"
-        dur = sum(max(0.2, (l["act_time_min"] or 30.0) / 60.0) for l in valid_legs)
-        corridor_training_durations.setdefault(c_key, []).append(dur)
-        training_total_durations.append(dur)
-
-    overall_dur_std = float(np.std(training_total_durations)) if training_total_durations else 2.0
-    corridor_sla_buffers: Dict[str, float] = {}
-    for c_key, durs in corridor_training_durations.items():
-        if len(durs) >= 2:
-            std_val = float(np.std(durs))
-        else:
-            std_val = overall_dur_std * 0.25
-        corridor_sla_buffers[c_key] = round(float(np.clip(std_val, 1.5, 3.5)), 2)
-    default_sla_buffer = round(float(np.clip(overall_dur_std * 0.25, 1.5, 3.5)), 2)
-    print(f"Computed dynamic route SLA variability buffers across {len(corridor_sla_buffers)} corridors (default: {default_sla_buffer}h).")
-
-    # Fit Kinematic Monotonicity Imputer strictly on training split
-    imputer = KinematicMonotonicityImputer()
-    imputer.fit_empirical_shares(historical_training_stages)
-    print(f"Fitted imputer on {len(historical_training_stages)} authentic training stage records across {len(imputer.empirical_shares)} routes.")
-
-    shipments_records = []
-    stages_records = []
-
-    print("Reconstructing multi-stage journeys with dynamic M-leg / K-stage loop and Kinematic Imputation...")
-
-    for trip_idx, (t_id, valid_legs) in enumerate(parsed_trips):
-        M = len(valid_legs)
-        raw_route_type = valid_legs[0].get("route_type") or "Carting"
-        carrier_id = f"DELHIVERY_{raw_route_type.upper()}"
-        origin_node = valid_legs[0][config.source_node]
-        destination_node = valid_legs[-1][config.dest_node]
-        route_id = f"CORRIDOR_{origin_node[:6]}_{destination_node[:6]}"
-
-        stages_spec = []
-        prev_sched_end = None
-        prev_act_end = None
-
-        for m in range(M):
-            leg = valid_legs[m]
-            transit_seq = 2 * m + 1
-            fn = leg[config.source_node]
-            tn = leg[config.dest_node]
-
-            # Determine transit stage name
-            if m == 0:
-                transit_name = "Origin Drayage & Dispatch"
-                s_start = leg["dt_start"]
-                a_start = leg["dt_start"]
-            elif m == M - 1:
-                transit_name = "Destination Last-Mile Delivery"
-                s_start = prev_sched_end
-                a_start = prev_act_end
-            else:
-                transit_name = f"Corridor Linehaul Transit (Leg {m+1})"
-                s_start = prev_sched_end
-                a_start = prev_act_end
-
-            s_dur = max(0.5, (leg["osrm_time_min"] or 30.0) / 60.0)
-            a_dur = max(0.5, (leg["act_time_min"] or 40.0) / 60.0)
-            s_end = s_start + datetime.timedelta(hours=s_dur)
-            a_end = a_start + datetime.timedelta(hours=a_dur)
-
-            stages_spec.append((
-                transit_seq, transit_name, "TRANSIT", fn, tn,
-                s_start, s_end, a_start, a_end, s_dur, a_dur, False
-            ))
-            prev_sched_end = s_end
-            prev_act_end = a_end
-
-            # If there is a subsequent leg, construct intermediate DWELL stage
-            if m < M - 1:
-                next_leg = valid_legs[m + 1]
-                dwell_seq = 2 * m + 2
-                dwell_node = leg[config.dest_node]
-
-                if m == 0:
-                    dwell_name = "Origin Consolidation Hub"
-                elif m == 1:
-                    dwell_name = "Intermediate Clearance & Sorting"
-                else:
-                    dwell_name = f"Intermediate Hub Sortation (Hub {m+1})"
-
-                dw_s_start = prev_sched_end
-                dw_a_start = prev_act_end
-                dw_s_dur = learned_p25_dwell.get(dwell_seq, 1.8)
-
-                gap_hrs = (next_leg["dt_start"] - leg["dt_end"]).total_seconds() / 3600.0
-                is_anomaly = (gap_hrs <= 0.1) or (next_leg["dt_start"] <= dw_a_start)
-
-                if is_anomaly:
-                    target_dep = next_leg["dt_start"] if next_leg["dt_start"] > dw_a_start else dw_a_start + datetime.timedelta(hours=max(dw_s_dur, 1.8))
-                    dw_a_end, _ = imputer.impute_arrival_timestamp(
-                        t_dep_prev=dw_a_start,
-                        t_dep_curr=target_dep,
-                        from_node=fn,
-                        to_node=tn,
-                        transit_route_key=f"{fn}->{tn}",
-                        dwell_node=dwell_node
-                    )
-                    dw_a_dur = (dw_a_end - dw_a_start).total_seconds() / 3600.0
-                    impute_flag = True
-                else:
-                    dw_a_dur = gap_hrs
-                    dw_a_end = dw_a_start + datetime.timedelta(hours=dw_a_dur)
-                    impute_flag = False
-
-                dw_s_end = dw_s_start + datetime.timedelta(hours=dw_s_dur)
-
-                stages_spec.append((
-                    dwell_seq, dwell_name, "DWELL", dwell_node, dwell_node,
-                    dw_s_start, dw_s_end, dw_a_start, dw_a_end, dw_s_dur, dw_a_dur, impute_flag
-                ))
-                prev_sched_end = dw_s_end
-                prev_act_end = dw_a_end
-
-        cum_delay = 0.0
-        prev_cum_delay = 0.0
-        for seq, name, stype, fn, tn, s_start, s_end, a_start, a_end, s_dur, a_dur, is_imp in stages_spec:
-            residual = a_dur - s_dur
-            prev_cum_delay = cum_delay
-            cum_delay += residual
-            velocity = residual
-
-            if seq == 1:
-                # Stage 1 origin stage: no prior delay exists to amplify
-                alpha_k = 1.0
-            elif cum_delay <= 0.05 or residual <= -0.05:
-                # Ahead of schedule or recovering schedule buffer
-                alpha_k = min(0.95, max(0.10, 1.0 + (residual / max(1.0, abs(prev_cum_delay)))))
-            elif cum_delay > 0.10 and residual > 0.05:
-                # Positive delay compounding strictly when upstream delay exists
-                if prev_cum_delay > 0.05:
-                    alpha_k = max(1.0, min(4.0, cum_delay / max(0.5, prev_cum_delay)))
-                else:
-                    alpha_k = 1.0
-            else:
-                alpha_k = 1.0
-
-            stage_id = f"{t_id}_STAGE_{seq}"
-            stages_records.append((
-                stage_id,
-                t_id,
-                seq,
-                name,
-                stype,
-                fn,
-                tn,
-                s_start,
-                s_end,
-                a_start,
-                a_end,
-                float(s_dur),
-                float(a_dur),
-                float(residual),
-                float(cum_delay),
-                float(velocity),
-                float(alpha_k),
-                bool(is_imp)
-            ))
-            prev_cum_delay = cum_delay
-
-        total_sched_hrs = sum(s[9] for s in stages_spec)
-        total_act_hrs = sum(s[10] for s in stages_spec)
-        total_delay = total_act_hrs - total_sched_hrs
-        
-        # Dynamic SLA buffer based on training-window corridor variability
-        c_key = f"{origin_node[:4]}_{destination_node[:4]}"
-        route_sla_buffer = corridor_sla_buffers.get(c_key, default_sla_buffer)
-        sla_target_hrs = round(total_sched_hrs + route_sla_buffer, 2)
-        sla_breached = total_act_hrs > sla_target_hrs
-
-        # Assign IN_TRANSIT strictly to the most recent 20% of trips chronologically
-        is_recent_20 = trip_idx >= int(n_total_trips * 0.80)
-        status = "IN_TRANSIT" if is_recent_20 else "COMPLETED"
-
-        # Deterministic, filter-independent current stage sequence
-        total_stages = len(stages_spec)
-        if status == "COMPLETED":
-            current_stage_seq = total_stages
-        else:
-            in_transit_rank = trip_idx - int(n_total_trips * 0.80)
-            available_active = max(1, total_stages - 2)
-            current_stage_seq = min(total_stages - 1, max(2, 2 + (in_transit_rank % available_active)))
-
-        journey_sched_start = stages_spec[0][5]
-        journey_sched_end = stages_spec[-1][6]
-        journey_act_start = stages_spec[0][7]
-        journey_act_end = stages_spec[-1][8]
-
-        shipments_records.append((
-            t_id,
-            carrier_id,
-            route_id,
-            origin_node,
-            destination_node,
-            journey_sched_start,
-            journey_sched_end,
-            float(sla_target_hrs),
-            journey_act_start,
-            journey_act_end,
-            float(total_sched_hrs),
-            float(total_act_hrs),
-            float(total_delay),
-            status,
-            bool(sla_breached),
-            int(current_stage_seq)
-        ))
-
-    print(f"Constructed {len(shipments_records)} de-synthesized journeys ({len(stages_records)} stage transitions).")
-
-    # Insert clean records into DuckDB
-    conn = get_db_connection(db_path, read_only=False)
-    conn.execute("ALTER TABLE shipments ADD COLUMN IF NOT EXISTS current_stage_sequence INTEGER DEFAULT 5;")
-    conn.execute("DELETE FROM eta_predictions;")
-    conn.execute("DELETE FROM shipment_stages;")
-    conn.execute("DELETE FROM shipments;")
-    conn.execute("DELETE FROM node_telemetry;")
-
-    conn.executemany("""
-    INSERT INTO shipments (
-        shipment_id, carrier_id, route_id, origin_node, destination_node,
-        scheduled_departure_ts, scheduled_arrival_ts, sla_target_hours,
-        actual_departure_ts, actual_arrival_ts, total_scheduled_duration_hours,
-        total_actual_duration_hours, total_delay_hours, status, sla_breached,
-        current_stage_sequence
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-    """, shipments_records)
-
-    conn.executemany("""
-    INSERT INTO shipment_stages (
-        stage_id, shipment_id, stage_sequence, stage_name, stage_type,
-        from_node, to_node, scheduled_start_ts, scheduled_end_ts,
-        actual_start_ts, actual_end_ts, scheduled_duration_hours,
-        actual_duration_hours, duration_residual_hours, accumulated_delay_hours,
-        delay_velocity_hours, alpha_k, is_imputed_flag
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-    """, stages_records)
-
-    # Compute deterministic node queue telemetry across ALL stage nodes without truncation or future duration leakage
-    print("Computing deterministic rolling 24h node queue density telemetry across all nodes...")
-    telemetry_query = """
-    WITH stage_events AS (
-        -- Start events carry arrival counts only. Realized duration / pace of a stage is
-        -- recorded at its END event, so a stage's own outcome never appears in the telemetry
-        -- visible when that stage begins (prevents target leakage into congestion features).
-        SELECT 
-            s.from_node AS node_id,
-            s.actual_start_ts AS event_time,
-            CAST(NULL AS DOUBLE) AS dwell_time,
-            s.stage_type,
-            CAST(NULL AS DOUBLE) AS pace_ratio
-        FROM shipment_stages s
-        UNION ALL
-        SELECT
-            s.to_node AS node_id,
-            s.actual_end_ts AS event_time,
-            s.actual_duration_hours AS dwell_time,
-            s.stage_type,
-            COALESCE(s.actual_duration_hours / NULLIF(s.scheduled_duration_hours, 0), 1.0) AS pace_ratio
-        FROM shipment_stages s
-    )
-    SELECT 
-        e1.node_id || '_' || strftime(e1.event_time, '%Y%m%d%H%M%S%f') || '_' || row_number() OVER () AS record_id,
-        e1.node_id,
-        e1.event_time AS timestamp,
-        COUNT(e2.event_time) AS active_shipments_24h,
-        COALESCE(AVG(e2.dwell_time), 0.0) AS avg_dwell_hours_24h,
-        LEAST(0.95, COUNT(e2.event_time) / 30.0) AS queue_utilization_ratio,
-        ROUND(LEAST(2.5, GREATEST(1.0, COALESCE(AVG(e2.pace_ratio), 1.0))), 2) AS weather_severity_index -- authentic corridor detour pace factor
-    FROM stage_events e1
-    JOIN stage_events e2 
-      ON e1.node_id = e2.node_id 
-     AND e2.event_time BETWEEN e1.event_time - INTERVAL 24 HOUR AND e1.event_time
-    GROUP BY e1.node_id, e1.event_time
-    ORDER BY e1.node_id, e1.event_time;
-    """
-    telemetry_rows = conn.execute(telemetry_query).fetchall()
-
-    conn.executemany("""
-    INSERT INTO node_telemetry (
-        record_id, node_id, timestamp, active_shipments_24h,
-        avg_dwell_hours_24h, queue_utilization_ratio, weather_severity_index
-    ) VALUES (?, ?, ?, ?, ?, ?, ?);
-    """, telemetry_rows)
-
-    n_shipments = conn.execute("SELECT COUNT(*) FROM shipments").fetchone()[0]
-    n_stages = conn.execute("SELECT COUNT(*) FROM shipment_stages").fetchone()[0]
-    n_in_transit = conn.execute("SELECT COUNT(*) FROM shipments WHERE status = 'IN_TRANSIT'").fetchone()[0]
-    n_completed = conn.execute("SELECT COUNT(*) FROM shipments WHERE status = 'COMPLETED'").fetchone()[0]
-    n_imputed = conn.execute("SELECT COUNT(*) FROM shipment_stages WHERE is_imputed_flag = TRUE").fetchone()[0]
-    n_telemetry = conn.execute("SELECT COUNT(*) FROM node_telemetry").fetchone()[0]
-    print(f"Pipeline verification: {n_shipments} shipments ({n_in_transit} IN_TRANSIT, {n_completed} COMPLETED), {n_stages} stages ({n_imputed} genuine anomalies imputed), {n_telemetry} node telemetry records.")
-    conn.close()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="CascadeETA Data Pipeline")
-    parser.add_argument("--target-journeys", type=int, default=settings.cascade_target_journeys, help="Target journeys to reconstruct")
-    parser.add_argument("--csv-path", type=Path, default=settings.raw_csv_path)
-    parser.add_argument("--db-path", type=Path, default=settings.database_path)
+    parser = argparse.ArgumentParser(description="CascadeETA data pipeline")
+    parser.add_argument("--target-journeys", type=int, default=None, help="Cap on journeys; 0 keeps all")
+    parser.add_argument("--csv-path", type=Path, default=None)
+    parser.add_argument("--db-path", type=Path, default=None)
     args = parser.parse_args()
-
     run_pipeline(csv_path=args.csv_path, db_path=args.db_path, target_journeys=args.target_journeys)

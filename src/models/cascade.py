@@ -34,8 +34,28 @@ FEATURE_COLUMNS = [
     "sla_allowance",
     "delay_to_sla_ratio",
     "stage_sequence",
-    "is_dwell_stage"
+    "is_dwell_stage",
+    "planned_stage_hours",
+    "remaining_planned_hours",
+    "stage_history_mean_residual",
+    "stage_history_recent_residual"
 ]
+
+# Weights of the (median, mean, P90) heads in the central estimate. Stage residuals are right-
+# skewed, so summing pure medians along the chain under-predicts the journey total. Chosen by MAE
+# on a chronological split inside the training window; the test window was not consulted.
+CENTER_WEIGHTS = (0.80, 0.20, 0.00)
+# Below this many rows a stage borrows the nearest fitted model of the same stage type.
+MIN_STAGE_ROWS = 100
+# Horizons with fewer calibration rollouts share one pooled interval.
+MIN_CALIBRATION_ROLLOUTS = 100
+# Shortest stage a forecast may contain. Applied to the residual itself so delay and ETA agree.
+MIN_STAGE_HOURS = 0.05
+
+
+def _booster_predict(model: lgb.LGBMRegressor, X: np.ndarray) -> np.ndarray:
+    # The sklearn wrapper's validation and thread pool dominate at the 1-50 row batches used here.
+    return model.booster_.predict(X, num_threads=1)
 
 
 class StageQuantileModel:
@@ -85,16 +105,15 @@ class StageQuantileModel:
     def predict_quantiles(self, X: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Predict [p10, p50, p90] and apply monotonic sorting projection to prevent crossing.
-        Calibrates P50 with conditional expectation and upper-tail weighting (0.50*P50 + 0.35*Mean + 0.15*P90)
-        to optimize both MAE and asymmetric late-arrival cost.
+        The central estimate blends the heads with CENTER_WEIGHTS.
         """
-        raw_p10 = self.models[0.10].predict(X)
-        raw_p50 = self.models[0.50].predict(X)
-        raw_p90 = self.models[0.90].predict(X)
-        mean_pred = self.mean_model.predict(X)
+        raw_p10 = _booster_predict(self.models[0.10], X)
+        raw_p50 = _booster_predict(self.models[0.50], X)
+        raw_p90 = _booster_predict(self.models[0.90], X)
+        mean_pred = _booster_predict(self.mean_model, X)
 
-        # Calibrated P50 balances median, expectation, and upper-tail risk
-        calibrated_p50 = 0.50 * raw_p50 + 0.35 * mean_pred + 0.15 * raw_p90
+        w50, w_mean, w90 = CENTER_WEIGHTS
+        calibrated_p50 = w50 * raw_p50 + w_mean * mean_pred + w90 * raw_p90
 
         # Monotonic sorting projection: sort row-wise to guarantee P10 <= P50 <= P90
         p10 = np.minimum(raw_p10, calibrated_p50)
@@ -129,16 +148,11 @@ class ChainedStageCascadeRegressor:
     def fit(self, train_df: pl.DataFrame) -> None:
         """
         Fit independent quantile regressors for each stage sequence k present in train_df.
-        Stages with fewer than 5 samples inherit predictions from the nearest fitted stage model.
+        Sparse late stages borrow the nearest model of the same type (see resolve_stage_key).
         """
         all_sequences = sorted(train_df["target_stage_seq"].unique().to_list())
-        # Minimum 5 samples required for robust quantile tree splitting
-        self.stage_sequences = [
-            k for k in all_sequences 
-            if len(train_df.filter(pl.col("target_stage_seq") == k)) >= 5
-        ]
-        if not self.stage_sequences:
-            self.stage_sequences = all_sequences
+        counts = dict(train_df.group_by("target_stage_seq").len().iter_rows())
+        self.stage_sequences = [k for k in all_sequences if counts[k] >= MIN_STAGE_ROWS]
 
         self.num_stages = max(all_sequences) if all_sequences else 5
         self.stage_models = {k: StageQuantileModel(k) for k in self.stage_sequences}
@@ -217,7 +231,10 @@ class ChainedStageCascadeRegressor:
         self.fit(combined)
 
         self.interval_ratios = {}
-        for h, pairs in calib.items():
+        for h, own in calib.items():
+            pairs = own if len(own) >= MIN_CALIBRATION_ROLLOUTS else [
+                p for other, ps in calib.items() if other >= h - 2 for p in ps
+            ]
             ratios = np.array([res / sp for res, sp in pairs])
             self.interval_ratios[h] = (
                 float(min(0.0, np.quantile(ratios, 0.10))),
@@ -267,11 +284,14 @@ class ChainedStageCascadeRegressor:
         """
         Predict [P10, P50, P90] duration residuals for stage k.
         """
-        if stage_seq not in self.stage_models:
-            # Fallback to nearest stage model if not specifically fitted
-            nearest_k = min(self.stage_models.keys(), key=lambda x: abs(x - stage_seq))
-            return self.stage_models[nearest_k].predict_quantiles(X)
-        return self.stage_models[stage_seq].predict_quantiles(X)
+        return self.stage_models[self.resolve_stage_key(stage_seq)].predict_quantiles(X)
+
+    def resolve_stage_key(self, stage_seq: int) -> int:
+        """Odd stages are transit and even stages dwell, so a stand-in must share parity."""
+        if stage_seq in self.stage_models:
+            return stage_seq
+        same_type = [k for k in self.stage_models if k % 2 == stage_seq % 2] or list(self.stage_models)
+        return min(same_type, key=lambda k: abs(k - stage_seq))
 
     def rollout_cascade(
         self,
@@ -294,6 +314,15 @@ class ChainedStageCascadeRegressor:
         """
         rollout_stages = []
         simulated_completed = list(completed_stages)
+
+        adverse = congestion_mult >= 1.0 and dwell_offset_hrs >= 0.0 and speed_mult <= 1.0
+        favourable = congestion_mult <= 1.0 and dwell_offset_hrs <= 0.0 and speed_mult >= 1.0
+        neutral_residual: Dict[int, float] = {}
+        if adverse != favourable:
+            neutral = self.rollout_cascade(
+                feature_extractor, shipment, completed_stages, inspection_stage, stage_schedules, stages_meta
+            )
+            neutral_residual = {int(r["stage_sequence"]): float(r["duration_residual_hours"]) for r in neutral}
 
         meta_by_k: Dict[int, dict] = {}
         if stages_meta:
@@ -351,7 +380,8 @@ class ChainedStageCascadeRegressor:
                 target_stage_sched_duration=sched_dur,
                 stage_type=stage_type,
                 as_of_ts=as_of_ts,
-                exclude_shipment_id=shipment.get("shipment_id") if loo else None
+                exclude_shipment_id=shipment.get("shipment_id") if loo else None,
+                target_nodes=(from_node, to_node)
             )
             captured = dict(feat_dict) if capture_features else None
 
@@ -377,6 +407,8 @@ class ChainedStageCascadeRegressor:
                     f["remaining_schedule_slack_ratio"] = max(-1.0, min(1.0, f["remaining_schedule_slack_ratio"] - slack_adj))
                 return np.array([[f[col] for col in self.feature_columns]])
 
+            model_input = _perturbed_row(congestion_mult)
+
             # 2. Predict base quantiles
             if abs(congestion_mult - 1.0) > 1e-4:
                 # Trees respond to the congestion features non-monotonically, so a raw point
@@ -393,7 +425,7 @@ class ChainedStageCascadeRegressor:
                 p50_base = float(g50[-1]) + shift
                 p90_base = float(g90[-1]) + shift
             else:
-                p10, p50, p90 = self.predict_stage(k, _perturbed_row(1.0))
+                p10, p50, p90 = self.predict_stage(k, model_input)
                 p10_base = float(p10[0])
                 p50_base = float(p50[0])
                 p90_base = float(p90[0])
@@ -406,8 +438,13 @@ class ChainedStageCascadeRegressor:
             elif stage_type == "DWELL" and abs(dwell_offset_hrs) > 1e-4:
                 p50_res += dwell_offset_hrs
 
-            # Duration floor: keep the accumulated delay consistent with the clamped stage duration.
-            p50_res = max(p50_res, 0.2 - sched_dur)
+            p50_res = max(p50_res, MIN_STAGE_HOURS - sched_dur)
+
+            # A one-directional scenario also shifts the inputs of later stages, where tree noise can
+            # answer with the opposite sign. No stage may improve under stress or worsen under relief.
+            if k in neutral_residual:
+                bound = max if adverse else min
+                p50_res = bound(p50_res, neutral_residual[k])
 
             if abs(congestion_mult - 1.0) > 1e-4 or abs(speed_mult - 1.0) > 1e-4 or abs(dwell_offset_hrs) > 1e-4:
                 _, neutral_p50, _ = self.predict_stage(k, np.array([[feat_dict[col] for col in self.feature_columns]]))
@@ -424,8 +461,8 @@ class ChainedStageCascadeRegressor:
                 p10_res = p50_res - spread_low
                 p90_res = p50_res + spread_high
             else:
-                p10_res = p10_base
-                p90_res = p90_base
+                p10_res = min(p10_base, p50_res)
+                p90_res = max(p90_base, p50_res)
 
             # 3. Dynamic propagation mechanics: local alpha_k
             prev_cum_delay = current_delay
@@ -447,10 +484,10 @@ class ChainedStageCascadeRegressor:
                 alpha_k = 1.0
 
             # 4. Projected timestamps
-            actual_dur_p50 = max(0.2, sched_dur + p50_res)
+            actual_dur_p50 = sched_dur + p50_res
             proj_end_ts = current_end_ts + datetime.timedelta(hours=actual_dur_p50)
-            proj_p10_ts = current_end_ts + datetime.timedelta(hours=max(0.1, sched_dur + p10_res))
-            proj_p90_ts = current_end_ts + datetime.timedelta(hours=max(0.3, sched_dur + p90_res))
+            proj_p10_ts = current_end_ts + datetime.timedelta(hours=max(MIN_STAGE_HOURS, sched_dur + p10_res))
+            proj_p90_ts = current_end_ts + datetime.timedelta(hours=sched_dur + p90_res)
 
             predicted_stage = {
                 "stage_sequence": k,
@@ -472,7 +509,8 @@ class ChainedStageCascadeRegressor:
                 "projected_end_ts": proj_end_ts,
                 "p10_end_ts": proj_p10_ts,
                 "p90_end_ts": proj_p90_ts,
-                "is_imputed_flag": False
+                "is_imputed_flag": False,
+                "model_input": model_input
             }
 
             if captured is not None:

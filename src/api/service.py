@@ -10,18 +10,18 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 import datetime
 import json
-import math
 import os
 import threading
 import joblib
 import numpy as np
-import polars as pl
 
 from src.config import settings
 from src.data.schema import get_db_connection
 from src.data.features import FeatureExtractor
 from src.models.cascade import ChainedStageCascadeRegressor, FEATURE_COLUMNS
 from src.models.classifier import CalibratedSLABreachClassifier
+from src.models.risk import late_probability
+from src.models.train import load_journeys, save_models, train_models
 from src.models.explainer import StageCascadeTreeShapExplainer
 from src.models.split import create_out_of_time_split
 
@@ -54,11 +54,30 @@ def to_datetime(val: Any) -> datetime.datetime:
     return dt
 
 
+# The feed's scan timestamps are naive Indian local time.
+FEED_UTC_OFFSET = "+05:30"
+
+
 def to_iso8601(val: Any) -> str:
     if val is None:
         return ""
-    dt = to_datetime(val)
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return to_datetime(val).strftime("%Y-%m-%dT%H:%M:%S") + FEED_UTC_OFFSET
+
+
+def target_nodes(stage: Dict[str, Any]) -> Tuple[str, str]:
+    return stage["from_node"], stage["to_node"]
+
+
+def resolve_inspection_stage(shipment: Dict[str, Any], n_stages: int, requested: Optional[int]) -> int:
+    """
+    Last stage treated as observed. For a truck still on the road this cannot pass its latest
+    completed stage, otherwise the replay would read scans that have not happened yet.
+    """
+    known = min(int(shipment["current_stage_sequence"]), n_stages - 1)
+    if requested is None:
+        return max(1, known)
+    ceiling = known if shipment["status"] == "IN_TRANSIT" else n_stages - 1
+    return max(1, min(ceiling, int(requested)))
 
 
 FEATURE_SHIPMENT_KEYS = (
@@ -87,6 +106,8 @@ class CascadeETAMLService:
         self._shipments_list: List[Dict[str, Any]] = []
         self._stages_by_shipment: Dict[str, List[Dict[str, Any]]] = {}
         self._counts: Dict[str, Any] = {}
+        self._hub_names: Dict[str, str] = {}
+        self._replay_ts: Optional[str] = None
 
     @classmethod
     def get_instance(cls, db_path: Optional[Path] = None) -> "CascadeETAMLService":
@@ -104,34 +125,13 @@ class CascadeETAMLService:
         sla_allowance: float,
         clf_prob: float = 0.0
     ) -> Tuple[float, str]:
-        spread = max(0.40, (p90_total_delay - p10_total_delay) / 2.563)
-        z_sla = (sla_allowance - p50_total_delay) / spread
-        tail_prob = float(0.5 * (1.0 - math.erf(z_sla / math.sqrt(2.0))))
-        # One model per process: the OOF-fitted Platt tail replaces the Gaussian when available.
-        if CascadeETAMLService._tail_calibrator is not None:
-            calibrated = CascadeETAMLService._tail_calibrator(z_sla)
-            if calibrated is not None:
-                tail_prob = calibrated
+        return late_probability(
+            p10_total_delay, p50_total_delay, p90_total_delay, sla_allowance, clf_prob,
+            CascadeETAMLService._tail_calibrator
+        )
 
-        if p50_total_delay <= 0.05:
-            if p90_total_delay < sla_allowance:
-                breach_prob = 0.0 if p50_total_delay <= -0.05 else min(0.04, 0.15 * clf_prob + 0.85 * tail_prob)
-            else:
-                breach_prob = min(0.08, 0.15 * clf_prob + 0.85 * tail_prob)
-            tier = "NO RISK" if breach_prob < 0.10 else "LOW"
-        else:
-            breach_prob = 0.15 * clf_prob + 0.85 * tail_prob
-            if breach_prob >= 0.60 or p50_total_delay > sla_allowance:
-                tier = "CRITICAL"
-            elif breach_prob >= 0.25 or p50_total_delay > (sla_allowance * 0.65):
-                tier = "ELEVATED"
-            elif p50_total_delay > 0.05:
-                tier = "LOW"
-            else:
-                tier = "NO RISK"
-
-        breach_prob = round(max(0.0, min(0.99, breach_prob)), 3)
-        return breach_prob, tier
+    def _hub_name(self, node_id: str) -> str:
+        return self._hub_names.get(str(node_id), str(node_id))
 
     def _load_in_memory_cache(self) -> None:
         """Loads shipments and shipment_stages tables into memory for sub-10ms query execution."""
@@ -147,12 +147,22 @@ class CascadeETAMLService:
                     FROM shipment_stages
                     GROUP BY shipment_id
                 ) st ON s.shipment_id = st.shipment_id
-                ORDER BY s.scheduled_departure_ts DESC
+                WHERE s.status <> 'PENDING'
+                ORDER BY s.status = 'IN_TRANSIT' DESC, s.scheduled_departure_ts DESC
                 """
                 ship_rows = conn.execute(query).df().to_dict(orient="records")
                 stages_rows = conn.execute(
-                    "SELECT * FROM shipment_stages ORDER BY shipment_id, stage_sequence"
+                    """
+                    SELECT st.* FROM shipment_stages st JOIN shipments s USING (shipment_id)
+                    WHERE s.status <> 'PENDING' ORDER BY shipment_id, stage_sequence
+                    """
                 ).df().to_dict(orient="records")
+                self._hub_names = {
+                    node: name for node, name in conn.execute("SELECT node_id, hub_name FROM hubs").fetchall() if name
+                }
+                self._replay_ts = conn.execute(
+                    "SELECT value FROM pipeline_metadata WHERE key = 'replay_ts'"
+                ).fetchone()[0]
             finally:
                 conn.close()
 
@@ -172,7 +182,7 @@ class CascadeETAMLService:
             # For IN_TRANSIT journeys, project total delay and risk tier evaluated at current_stage_sequence
             if r["status"] == "IN_TRANSIT" and self.cascade_model is not None and self.feature_extractor is not None:
                 stages = self._stages_by_shipment.get(s_id, [])
-                insp_stage = min(current_stage_seq, max(1, len(stages) - 1))
+                insp_stage = resolve_inspection_stage(r, len(stages), None)
                 completed = stages[:insp_stage]
                 stage_schedules = {int(st["stage_sequence"]): float(st["scheduled_duration_hours"]) for st in stages}
                 rollout = self.cascade_model.rollout_cascade(
@@ -203,7 +213,8 @@ class CascadeETAMLService:
                         target_stage_seq=clf_stage_seq,
                         projected_start_ts=to_datetime(completed[-1]["actual_end_ts"]) if completed else datetime.datetime.now(),
                         target_stage_sched_duration=target_sched_dur,
-                        stage_type=stages[clf_stage_seq - 1].get("stage_type")
+                        stage_type=stages[clf_stage_seq - 1].get("stage_type"),
+                        target_nodes=target_nodes(stages[clf_stage_seq - 1])
                     )
                     X_clf = np.array([[latest_feat[col] for col in FEATURE_COLUMNS]])
                     clf_prob = float(self.classifier.predict_proba(X_clf)[0])
@@ -211,24 +222,26 @@ class CascadeETAMLService:
                 _, tier = self._compute_breach_prob_and_tier(p10_delay, delay, p90_delay, sla_allowance, clf_prob)
             else:
                 delay = round(float(r["total_delay_hours"]), 2)
-                _, tier = self._compute_breach_prob_and_tier(delay, delay, delay, sla_allowance, 1.0 if r["sla_breached"] else 0.0)
-                if r["status"] == "COMPLETED" and not r["sla_breached"] and delay <= 0.05:
-                    tier = "NO RISK"
+                # Arrived: the outcome is known, so there is no intermediate tier.
+                tier = "CRITICAL" if r["sla_breached"] else "NO RISK"
 
+            arrived = r["status"] == "COMPLETED"
             item = {
                 "shipment_id": s_id,
                 "carrier_id": str(r["carrier_id"]),
                 "route_id": str(r["route_id"]),
                 "origin_node": str(r["origin_node"]),
                 "destination_node": str(r["destination_node"]),
+                "origin_name": self._hub_name(r["origin_node"]),
+                "destination_name": self._hub_name(r["destination_node"]),
                 "status": str(r["status"]),
                 "scheduled_departure_ts": to_iso8601(r["scheduled_departure_ts"]),
                 "scheduled_arrival_ts": to_iso8601(r["scheduled_arrival_ts"]),
                 "total_scheduled_duration_hours": round(float(r["total_scheduled_duration_hours"]), 2),
-                "total_actual_duration_hours": round(float(r["total_actual_duration_hours"]), 2),
+                "total_actual_duration_hours": round(float(r["total_actual_duration_hours"]), 2) if arrived else None,
                 "total_delay_hours": delay,
                 "sla_target_hours": round(float(r["sla_target_hours"]), 2),
-                "sla_breached": bool(r["sla_breached"]),
+                "sla_breached": bool(r["sla_breached"]) if arrived else None,
                 "risk_tier": tier,
                 "current_stage_sequence": current_stage_seq,
                 "total_stages": max_stage
@@ -280,28 +293,12 @@ class CascadeETAMLService:
             return
 
         print("No serialized model artifacts found. Training models in-memory and persisting to disk...")
-        full_df = self.feature_extractor.build_dataset_matrix()
-        train_df, _, _ = create_out_of_time_split(full_df, train_ratio=0.80)
-
-        # Train cascade dynamically
-        self.cascade_model = ChainedStageCascadeRegressor()
-        self.cascade_model.fit(train_df)
-
-        # Train classifier
-        self.classifier = CalibratedSLABreachClassifier()
-        self.classifier.fit(train_df)
-
-        # Train explainer
-        self.explainer = StageCascadeTreeShapExplainer(self.cascade_model)
-
-        # Persist to disk
-        models_dir.mkdir(parents=True, exist_ok=True)
-        joblib.dump(self.cascade_model, cascade_path)
-        joblib.dump(self.classifier, classifier_path)
-        try:
-            joblib.dump(self.explainer, explainer_path)
-        except Exception:
-            pass
+        matrix = self.feature_extractor.build_dataset_matrix()
+        train_df, _, _ = create_out_of_time_split(matrix, self.feature_extractor.train_cutoff_ts)
+        models = train_models(train_df, self.feature_extractor, load_journeys(self.db_path))
+        self.cascade_model, self.classifier = models.cascade, models.classifier
+        CascadeETAMLService._tail_calibrator = self.cascade_model.calibrated_tail
+        self.explainer = save_models(models, models_dir)
 
         self._load_in_memory_cache()
         self._is_initialized = True
@@ -330,6 +327,7 @@ class CascadeETAMLService:
         return {
             "status": "ONLINE",
             "engine": "ChainedStageCascadeLightGBM",
+            "replay_ts": to_iso8601(self._replay_ts),
             "total_shipments": self._counts.get("total_shipments", 0),
             "total_stages": self._counts.get("total_stages", 0),
             "stages_per_journey": self._counts.get("stages_per_journey", 0),
@@ -378,11 +376,7 @@ class CascadeETAMLService:
             return None
         shipment, stages = raw_data
 
-        max_horizon = max(1, len(stages) - 1)
-        if inspection_stage is None:
-            inspection_stage = min(int(shipment.get("current_stage_sequence", 2)), max_horizon)
-        else:
-            inspection_stage = max(1, min(max_horizon, int(inspection_stage)))
+        inspection_stage = resolve_inspection_stage(shipment, len(stages), inspection_stage)
 
         completed_stages = stages[:inspection_stage]
         stage_schedules = {int(st["stage_sequence"]): float(st["scheduled_duration_hours"]) for st in stages}
@@ -410,6 +404,8 @@ class CascadeETAMLService:
                 "stage_type": str(s["stage_type"]),
                 "from_node": str(s["from_node"]),
                 "to_node": str(s["to_node"]),
+                "from_name": self._hub_name(s["from_node"]),
+                "to_name": self._hub_name(s["to_node"]),
                 "scheduled_start_ts": to_iso8601(s["scheduled_start_ts"]),
                 "scheduled_end_ts": to_iso8601(s["scheduled_end_ts"]),
                 "actual_start_ts": to_iso8601(s["actual_start_ts"]),
@@ -440,6 +436,8 @@ class CascadeETAMLService:
                 "stage_type": str(r_s["stage_type"]),
                 "from_node": str(r_s["from_node"]),
                 "to_node": str(r_s["to_node"]),
+                "from_name": self._hub_name(r_s["from_node"]),
+                "to_name": self._hub_name(r_s["to_node"]),
                 "scheduled_start_ts": to_iso8601(orig_sched_start),
                 "scheduled_end_ts": to_iso8601(orig_sched_end),
                 "actual_start_ts": to_iso8601(r_s["projected_start_ts"]),
@@ -484,7 +482,8 @@ class CascadeETAMLService:
             target_stage_seq=clf_stage_seq,
             projected_start_ts=to_datetime(completed_stages[-1]["actual_end_ts"]) if completed_stages else datetime.datetime.now(),
             target_stage_sched_duration=target_sched_dur,
-            stage_type=stages[clf_stage_seq - 1].get("stage_type")
+            stage_type=stages[clf_stage_seq - 1].get("stage_type"),
+                        target_nodes=target_nodes(stages[clf_stage_seq - 1])
         )
         X_clf = np.array([[latest_feat[col] for col in FEATURE_COLUMNS]])
         clf_prob = float(self.classifier.predict_proba(X_clf)[0])
@@ -494,20 +493,23 @@ class CascadeETAMLService:
             p10_total_delay, p50_total_delay, p90_total_delay, sla_allowance, clf_prob
         )
 
+        arrived = shipment["status"] == "COMPLETED"
         summary = {
             "shipment_id": str(shipment["shipment_id"]),
             "carrier_id": str(shipment["carrier_id"]),
             "route_id": str(shipment["route_id"]),
             "origin_node": str(shipment["origin_node"]),
             "destination_node": str(shipment["destination_node"]),
+            "origin_name": self._hub_name(shipment["origin_node"]),
+            "destination_name": self._hub_name(shipment["destination_node"]),
             "status": str(shipment["status"]),
             "scheduled_departure_ts": to_iso8601(shipment["scheduled_departure_ts"]),
             "scheduled_arrival_ts": to_iso8601(shipment["scheduled_arrival_ts"]),
             "total_scheduled_duration_hours": round(float(shipment["total_scheduled_duration_hours"]), 2),
-            "total_actual_duration_hours": round(float(shipment["total_actual_duration_hours"]), 2),
-            "total_delay_hours": round(float(shipment["total_delay_hours"]), 2),
+            "total_actual_duration_hours": round(float(shipment["total_actual_duration_hours"]), 2) if arrived else None,
+            "total_delay_hours": round(float(shipment["total_delay_hours"]) if arrived else p50_total_delay, 2),
             "sla_target_hours": round(float(shipment["sla_target_hours"]), 2),
-            "sla_breached": bool(shipment["sla_breached"]),
+            "sla_breached": bool(shipment["sla_breached"]) if arrived else None,
             "risk_tier": tier,
             "current_stage_sequence": int(shipment.get("current_stage_sequence", inspection_stage)),
             "total_stages": len(stages)
@@ -581,11 +583,7 @@ class CascadeETAMLService:
             return None
         shipment, stages = raw_data
 
-        max_horizon = max(1, len(stages) - 1)
-        if inspection_stage is None:
-            inspection_stage = min(int(shipment.get("current_stage_sequence", 2)), max_horizon)
-        else:
-            inspection_stage = max(1, min(max_horizon, int(inspection_stage)))
+        inspection_stage = resolve_inspection_stage(shipment, len(stages), inspection_stage)
 
         baseline_cascade = self.get_shipment_cascade(shipment_id, inspection_stage=inspection_stage)
         if not baseline_cascade:
@@ -615,6 +613,8 @@ class CascadeETAMLService:
                 "stage_type": str(s["stage_type"]),
                 "from_node": str(s["from_node"]),
                 "to_node": str(s["to_node"]),
+                "from_name": self._hub_name(s["from_node"]),
+                "to_name": self._hub_name(s["to_node"]),
                 "scheduled_start_ts": to_iso8601(s["scheduled_start_ts"]),
                 "scheduled_end_ts": to_iso8601(s["scheduled_end_ts"]),
                 "actual_start_ts": to_iso8601(s["actual_start_ts"]),
@@ -645,6 +645,8 @@ class CascadeETAMLService:
                 "stage_type": str(r_s["stage_type"]),
                 "from_node": str(r_s["from_node"]),
                 "to_node": str(r_s["to_node"]),
+                "from_name": self._hub_name(r_s["from_node"]),
+                "to_name": self._hub_name(r_s["to_node"]),
                 "scheduled_start_ts": to_iso8601(orig_sched_start),
                 "scheduled_end_ts": to_iso8601(orig_sched_end),
                 "actual_start_ts": to_iso8601(r_s["projected_start_ts"]),
@@ -691,7 +693,8 @@ class CascadeETAMLService:
             target_stage_seq=eval_stage_seq,
             projected_start_ts=sim_eval_start_ts,
             target_stage_sched_duration=eval_sched_dur,
-            stage_type=eval_stage_type
+            stage_type=eval_stage_type,
+            target_nodes=target_nodes(stages[eval_stage_seq - 1])
         )
         sla_allowance = max(0.5, float(shipment["sla_target_hours"]) - float(shipment["total_scheduled_duration_hours"]))
 
@@ -736,79 +739,14 @@ class CascadeETAMLService:
                 sim_risk_tier = base_tier
             delta_breach = round(sim_breach_prob - base_prob, 3)
 
-        # Compute simulated TreeSHAP explanation for active inspection stage / target stage
-        simulated_shap = None
-        target_shap_seq = target_stage_seq or (inspection_stage + 1 if inspection_stage < len(stages) else len(stages))
-        shap_completed = [s for s in sim_stages if s["stage_sequence"] < target_shap_seq]
-        shap_target_stage = next((s for s in sim_stages if s["stage_sequence"] == target_shap_seq), None)
-        if shap_target_stage:
-            shap_proj_start = to_datetime(shap_completed[-1]["actual_end_ts"]) if shap_completed else to_datetime(shap_target_stage["scheduled_start_ts"])
-            target_stage_type = str(shap_target_stage.get("stage_type", "TRANSIT")).upper()
-            target_sched_dur = float(shap_target_stage["scheduled_duration_hours"])
-
-            shap_feat = self.feature_extractor.extract_features_for_stage(
-                shipment=shipment,
-                completed_stages=shap_completed,
-                target_stage_seq=target_shap_seq,
-                projected_start_ts=shap_proj_start,
-                target_stage_sched_duration=target_sched_dur,
-                stage_type=target_stage_type
-            )
-            if abs(congestion_mult - 1.0) > 1e-4:
-                shap_feat["node_arrival_density_24h"] *= congestion_mult
-                shap_feat["queue_utilization_ratio"] = min(0.95, shap_feat["queue_utilization_ratio"] * congestion_mult)
-                shap_feat["congestion_x_baseline_dwell"] = shap_feat["node_arrival_density_24h"] * target_sched_dur
-
-            if target_stage_type == "TRANSIT" and abs(speed_mult - 1.0) > 1e-4:
-                shap_feat["corridor_detour_index"] = max(0.5, shap_feat["corridor_detour_index"] * (1.0 / max(0.25, speed_mult)))
-                shap_feat["delay_velocity"] = shap_feat["delay_velocity"] / max(0.25, speed_mult)
-
-            if target_stage_type == "DWELL" and abs(dwell_offset_hrs) > 1e-4:
-                shap_feat["upstream_dwell_zscore"] += dwell_offset_hrs / max(0.5, target_sched_dur)
-                shap_feat["congestion_x_baseline_dwell"] = shap_feat["node_arrival_density_24h"] * max(0.5, target_sched_dur + dwell_offset_hrs)
-                shap_feat["hours_until_next_cutoff"] = max(0.0, shap_feat["hours_until_next_cutoff"] - max(0.0, dwell_offset_hrs))
-
-            if abs(speed_mult - 1.0) > 1e-4 or abs(dwell_offset_hrs) > 1e-4:
-                slack_adj = sim_p50_total_delay / max(1.0, float(shipment.get("total_scheduled_duration_hours", 20.0)))
-                shap_feat["remaining_schedule_slack_ratio"] = max(-1.0, min(1.0, shap_feat["remaining_schedule_slack_ratio"] - slack_adj))
-
-            X_shap = np.array([[shap_feat[col] for col in FEATURE_COLUMNS]])
-            try:
-                raw_exp = self.explainer.explain_stage_prediction(target_shap_seq, X_shap)
-                
-                # Direct physical kinematic overlay to match sim_stages card residual shock
-                phys_overlay = 0.0
-                if target_stage_type == "TRANSIT" and abs(speed_mult - 1.0) > 1e-4:
-                    base_res = raw_exp["predicted_residual_hours"]
-                    phys_overlay = ((base_res + target_sched_dur) / max(0.1, speed_mult) - target_sched_dur) - base_res
-                elif target_stage_type == "DWELL" and abs(dwell_offset_hrs) > 1e-4:
-                    phys_overlay = dwell_offset_hrs
-
-                pred_res_total = round(raw_exp["predicted_residual_hours"] + phys_overlay, 3)
-                hub_cong = raw_exp["bucketed_attributions"]["hub_congestion_hours"]
-                route_res = raw_exp["bucketed_attributions"]["route_resistance_hours"]
-                if target_stage_type == "DWELL" and abs(dwell_offset_hrs) > 1e-4:
-                    hub_cong = round(hub_cong + phys_overlay, 3)
-                elif target_stage_type == "TRANSIT" and abs(speed_mult - 1.0) > 1e-4:
-                    route_res = round(route_res + phys_overlay, 3)
-
-                top_feats = [
-                    {"feature_name": name, "shap_value_hours": round(float(val), 3)}
-                    for name, val in raw_exp["top_features"]
-                ]
-                simulated_shap = {
-                    "shipment_id": shipment_id,
-                    "stage_sequence": target_shap_seq,
-                    "base_value_hours": raw_exp["base_value_hours"],
-                    "predicted_residual_hours": pred_res_total,
-                    "upstream_inherited_delay_hours": raw_exp["bucketed_attributions"]["upstream_inherited_delay_hours"],
-                    "hub_congestion_hours": hub_cong,
-                    "customs_cutoff_hours": raw_exp["bucketed_attributions"]["customs_cutoff_hours"],
-                    "route_resistance_hours": route_res,
-                    "top_features": top_feats
-                }
-            except Exception as e:
-                print(f"Notice: Simulated TreeSHAP calculation bypassed: {e}")
+        # Explain the exact row the rollout scored, so the attribution always sums to the stage card.
+        target_shap_seq = target_stage_seq or min(inspection_stage + 1, len(stages))
+        target_shap_seq = max(1, min(len(stages), target_shap_seq))
+        sim_target = next((r for r in sim_rollout if r["stage_sequence"] == target_shap_seq), None)
+        if sim_target is None:
+            simulated_shap = self.explain_stage_prediction(shipment_id, target_shap_seq, inspection_stage)
+        else:
+            simulated_shap = self._explain_simulated_stage(shipment_id, sim_target)
 
         # Audit logging mutates the shipped DuckDB file, so it is opt-in. Read paths stay
         # side-effect free by default (tests and read-only deployments rely on this).
@@ -839,6 +777,25 @@ class CascadeETAMLService:
             "simulated_shap_explanation": simulated_shap
         }
 
+    def _explain_simulated_stage(self, shipment_id: str, stage: Dict[str, Any]) -> Dict[str, Any]:
+        """Model attribution plus the slider effect applied on top of it (speed, dwell offset, floor)."""
+        seq = int(stage["stage_sequence"])
+        raw = self.explainer.explain_stage_prediction(seq, stage["model_input"])
+        buckets = dict(raw["bucketed_attributions"])
+        predicted = round(float(stage["duration_residual_hours"]), 3)
+        slider_bucket = "hub_congestion_hours" if stage["stage_type"] == "DWELL" else "route_resistance_hours"
+        buckets[slider_bucket] = round(buckets[slider_bucket] + predicted - raw["predicted_residual_hours"], 3)
+        return {
+            "shipment_id": shipment_id,
+            "stage_sequence": seq,
+            "base_value_hours": raw["base_value_hours"],
+            "predicted_residual_hours": predicted,
+            **buckets,
+            "top_features": [
+                {"feature_name": name, "shap_value_hours": round(float(val), 3)} for name, val in raw["top_features"]
+            ],
+        }
+
     def explain_stage_prediction(
         self,
         shipment_id: str,
@@ -852,8 +809,8 @@ class CascadeETAMLService:
 
         max_stage = len(stages)
         stage_seq = max(1, min(max_stage, int(stage_seq)))
-        if inspection_stage is not None:
-            inspection_stage = max(1, min(max(1, max_stage - 1), int(inspection_stage)))
+        if inspection_stage is not None or shipment["status"] == "IN_TRANSIT":
+            inspection_stage = resolve_inspection_stage(shipment, max_stage, inspection_stage)
 
         target_stage = next((s for s in stages if s["stage_sequence"] == stage_seq), None)
         if not target_stage:
@@ -898,7 +855,8 @@ class CascadeETAMLService:
                 target_stage_seq=stage_seq,
                 projected_start_ts=proj_start,
                 target_stage_sched_duration=float(target_stage["scheduled_duration_hours"]),
-                stage_type=target_stage.get("stage_type")
+                stage_type=target_stage.get("stage_type"),
+                target_nodes=target_nodes(target_stage)
             )
         else:
             completed = [s for s in stages if s["stage_sequence"] < stage_seq]
@@ -909,7 +867,8 @@ class CascadeETAMLService:
                 target_stage_seq=stage_seq,
                 projected_start_ts=proj_start,
                 target_stage_sched_duration=float(target_stage["scheduled_duration_hours"]),
-                stage_type=target_stage.get("stage_type")
+                stage_type=target_stage.get("stage_type"),
+                target_nodes=target_nodes(target_stage)
             )
 
         X = np.array([[feat[col] for col in FEATURE_COLUMNS]])

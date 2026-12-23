@@ -1,11 +1,11 @@
 """
 Strict Out-of-Time Chronological Data Splitting & Autocorrelation Validation.
-Partitions shipments strictly chronologically (80% Train, 20% Test)
-based on Origin Scheduled Departure Timestamp.
+Partitions shipments at one instant: arrived before it (train) or departed after it (test).
 Authored and engineered by Manish Kumar Desireddi.
 """
 
-from typing import Tuple, Dict
+from typing import Any, Dict, Optional, Tuple
+import datetime
 import numpy as np
 import polars as pl
 
@@ -14,28 +14,20 @@ from src.data.features import FeatureExtractor
 
 def create_out_of_time_split(
     df: pl.DataFrame,
-    train_ratio: float = 0.80
-) -> Tuple[pl.DataFrame, pl.DataFrame, Dict[str, float]]:
+    cutoff_ts: datetime.datetime,
+    test_end_ts: Optional[datetime.datetime] = None
+) -> Tuple[pl.DataFrame, pl.DataFrame, Dict[str, Any]]:
     """
-    Partitions dataset by sorting unique shipments chronologically by scheduled_departure_ts.
-    Guarantees no future journey data leaks into training.
-    Also computes dynamic stage-to-stage delay autocorrelations.
+    Train on trips that arrived by cutoff_ts, test on trips that departed after it. Trips on the
+    road at the cutoff belong to neither: their outcome was unknown when training would have run.
     """
-    # Get distinct shipments with their departure timestamps
-    shipments_order = (
-        df.select(["shipment_id", "scheduled_departure_ts"])
-        .unique()
-        .sort("scheduled_departure_ts")
-    )
-    
-    n_total = len(shipments_order)
-    n_train = int(n_total * train_ratio)
-
-    train_ids = set(shipments_order.slice(0, n_train)["shipment_id"].to_list())
-    test_ids = set(shipments_order.slice(n_train, n_total - n_train)["shipment_id"].to_list())
-
-    train_df = df.filter(pl.col("shipment_id").is_in(train_ids))
-    test_df = df.filter(pl.col("shipment_id").is_in(test_ids))
+    train_df = df.filter(pl.col("actual_arrival_ts") <= cutoff_ts)
+    test_df = df.filter(pl.col("scheduled_departure_ts") > cutoff_ts)
+    if test_end_ts is not None:
+        test_df = test_df.filter(pl.col("scheduled_departure_ts") <= test_end_ts)
+    n_total = df["shipment_id"].n_unique()
+    n_train = train_df["shipment_id"].n_unique()
+    n_test = test_df["shipment_id"].n_unique()
 
     # Compute stage-to-stage autocorrelation on training set dynamically
     autocorr = {}
@@ -62,7 +54,9 @@ def create_out_of_time_split(
 
     split_metadata = {
         "n_train_shipments": n_train,
-        "n_test_shipments": n_total - n_train,
+        "n_test_shipments": n_test,
+        "n_in_flight_dropped": n_total - n_train - n_test if test_end_ts is None else None,
+        "train_cutoff_ts": cutoff_ts.isoformat(),
         "n_train_records": len(train_df),
         "n_test_records": len(test_df),
         "autocorrelations": autocorr
@@ -74,6 +68,6 @@ def create_out_of_time_split(
 if __name__ == "__main__":
     fe = FeatureExtractor()
     df = fe.build_dataset_matrix()
-    train_df, test_df, meta = create_out_of_time_split(df)
+    train_df, test_df, meta = create_out_of_time_split(df, fe.train_cutoff_ts)
     print("Train records:", meta["n_train_records"], "| Test records:", meta["n_test_records"])
     print("Stage Autocorrelations:", meta["autocorrelations"])

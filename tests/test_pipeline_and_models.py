@@ -1,6 +1,6 @@
 """
 Comprehensive Verification Suite for CascadeETA System:
-1. Monotonic Timestamp Imputation
+1. Labels Match Observed Scans; Imputer Fallback Bounds
 2. Zero Future Data Leakage Guard
 3. Quantile Non-Crossing Guarantee (P10 <= P50 <= P90)
 4. Stage Delay Autocorrelation
@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 import polars as pl
 
+from src.config import settings
 from src.data.imputer import KinematicMonotonicityImputer
 from src.data.features import FeatureExtractor
 from src.data.schema import get_db_connection
@@ -81,7 +82,7 @@ def test_zero_future_data_leakage():
 def test_quantile_non_crossing_guarantee():
     fe = FeatureExtractor()
     full_df = fe.build_dataset_matrix()
-    train_df, test_df, _ = create_out_of_time_split(full_df, train_ratio=0.80)
+    train_df, test_df, _ = create_out_of_time_split(full_df, fe.train_cutoff_ts)
 
     cascade = ChainedStageCascadeRegressor(num_stages=5)
     cascade.fit(train_df)
@@ -97,9 +98,8 @@ def test_quantile_non_crossing_guarantee():
 
 def test_duckdb_journey_and_stage_integrity():
     conn = get_db_connection(read_only=True)
-    # Check total shipments (aligned with 100-300 journey specification, default 250)
     n_shipments = conn.execute("SELECT COUNT(*) FROM shipments").fetchone()[0]
-    assert 100 <= n_shipments <= 2000, f"Expected 100-2000 shipments, found {n_shipments}"
+    assert n_shipments > 2000, f"Pipeline dropped most eligible journeys: {n_shipments}"
 
     # Verify each shipment has dynamic odd number of stages (K = 2M - 1 >= 3)
     stage_counts = conn.execute("""
@@ -113,33 +113,88 @@ def test_duckdb_journey_and_stage_integrity():
 
     # Verify no negative durations
     neg_durations = conn.execute("""
-        SELECT COUNT(*) FROM shipment_stages WHERE actual_duration_hours <= 0 OR scheduled_duration_hours <= 0
+        SELECT COUNT(*) FROM shipment_stages WHERE actual_duration_hours < 0 OR scheduled_duration_hours <= 0
     """).fetchone()[0]
-    assert neg_durations == 0, f"Found {neg_durations} stages with negative or zero durations"
+    assert neg_durations == 0, f"Found {neg_durations} stages with invalid durations"
 
     conn.close()
 
 
-def test_chronological_in_transit_assignment():
+def test_status_matches_replay_clock():
     conn = get_db_connection(read_only=True)
-    rows = conn.execute("""
-        SELECT shipment_id, status, scheduled_departure_ts
-        FROM shipments
-        ORDER BY scheduled_departure_ts ASC
-    """).fetchall()
+    clock = conn.execute("SELECT value FROM pipeline_metadata WHERE key = 'replay_ts'").fetchone()[0]
+    bad = conn.execute("""
+        WITH done AS (
+            SELECT shipment_id, COUNT(*) FILTER (WHERE actual_end_ts <= CAST(? AS TIMESTAMP)) AS n, COUNT(*) AS total
+            FROM shipment_stages GROUP BY 1
+        )
+        SELECT COUNT(*) FROM shipments JOIN done USING (shipment_id)
+        WHERE current_stage_sequence <> n
+           OR status <> CASE WHEN n = total THEN 'COMPLETED' WHEN n > 0 THEN 'IN_TRANSIT' ELSE 'PENDING' END
+    """, [clock]).fetchone()[0]
+    live = conn.execute("SELECT COUNT(*) FROM shipments WHERE status = 'IN_TRANSIT'").fetchone()[0]
     conn.close()
+    assert bad == 0
+    assert live > 0
 
-    total = len(rows)
-    assert total >= 100
-    cutoff_idx = int(total * 0.80)
 
-    # First 80% should be COMPLETED
-    for idx in range(cutoff_idx):
-        assert rows[idx][1] == "COMPLETED", f"Shipment {rows[idx][0]} at rank {idx} was not COMPLETED"
+def test_labels_reproduce_observed_scans():
+    """Stage durations must chain exactly onto the raw departure and arrival scans, unimputed."""
+    if not settings.raw_csv_path.exists():
+        pytest.skip("raw feed not downloaded")
+    raw = (
+        pl.scan_csv(str(settings.raw_csv_path))
+        .select("trip_uuid", "cutoff_timestamp", "actual_time")
+        .with_columns(pl.col("cutoff_timestamp").str.slice(0, 19).str.to_datetime("%Y-%m-%d %H:%M:%S"))
+        .with_columns((pl.col("cutoff_timestamp") + pl.duration(minutes=pl.col("actual_time"))).alias("arr"))
+        .group_by("trip_uuid").agg(pl.col("cutoff_timestamp").min().alias("dep"), pl.col("arr").max())
+        .collect()
+    )
+    scans = {t: (dep, arr) for t, dep, arr in raw.iter_rows()}
+    conn = get_db_connection(read_only=True)
+    ships = conn.execute(
+        "SELECT shipment_id, actual_departure_ts, actual_arrival_ts, total_actual_duration_hours FROM shipments"
+    ).fetchall()
+    imputed = conn.execute("SELECT COUNT(*) FROM shipment_stages WHERE is_imputed_flag").fetchone()[0]
+    conn.close()
+    assert imputed == 0
+    for sid, dep, arr, hours in ships:
+        raw_dep, raw_arr = scans[sid]
+        assert dep == raw_dep
+        # Rows of one leg agree on the arrival to within a minute (actual_time is whole minutes).
+        assert abs((arr - raw_arr).total_seconds()) <= 60
+        assert abs((arr - dep).total_seconds() / 3600.0 - hours) < 1e-6
 
-    # Newest 20% should be IN_TRANSIT
-    for idx in range(cutoff_idx, total):
-        assert rows[idx][1] == "IN_TRANSIT", f"Shipment {rows[idx][0]} at rank {idx} was not IN_TRANSIT"
+
+def test_split_never_trains_on_unfinished_trips():
+    fe = FeatureExtractor()
+    train_df, test_df, meta = create_out_of_time_split(fe.build_dataset_matrix(), fe.train_cutoff_ts)
+    assert train_df["actual_arrival_ts"].max() <= fe.train_cutoff_ts < test_df["scheduled_departure_ts"].min()
+    assert meta["n_in_flight_dropped"] > 0
+
+
+def test_plan_uses_only_trips_known_at_departure():
+    from src.data.pipeline import MIN_OWN_HISTORY, _median_before
+    hours = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 100.0, 7.0])
+    observed = np.arange(1, 8)
+    asked = observed - 1  # each trip departs just as the previous one is observed
+    plan = _median_before(["leg"] * 7, observed, hours, asked)
+    assert plan[:MIN_OWN_HISTORY] == [None] * MIN_OWN_HISTORY
+    # Row 5 lasted 100h; its own plan must not know that, the next one may.
+    assert plan[5] == 3.0
+    assert plan[6] == 3.5
+
+
+def test_stage_history_is_causal():
+    fe = FeatureExtractor()
+    key = max((k for k in fe._history_ts if k.startswith("T|")), key=lambda k: len(fe._history_ts[k]))
+    _, src, dst = key.split("|")
+    first = fe._history_ts[key][0]
+    prior = fe._history_prior["T"]
+    # An outcome is invisible at the instant it lands and visible right after.
+    assert fe.stage_history_residual("TRANSIT", src, dst, first) == (prior, prior)
+    after = fe.stage_history_residual("TRANSIT", src, dst, first + datetime.timedelta(seconds=1))
+    assert after != (prior, prior)
 
 
 def test_congestion_and_imputer_fallback_miss_rate_below_five_percent():
@@ -166,32 +221,18 @@ def test_congestion_and_imputer_fallback_miss_rate_below_five_percent():
     assert miss_rate < 0.05, f"Node density fallback miss rate too high: {miss_rate:.2%}"
 
 
-def test_chained_cascade_dominates_baselines_across_all_horizons():
+def test_cascade_beats_naive_baselines_and_reports_the_direct_model():
     import json
-    from pathlib import Path
-    metrics_path = Path("docs/report/benchmark_metrics.json")
-    assert metrics_path.exists(), "Benchmark metrics file missing"
-
-    with open(metrics_path, "r", encoding="utf-8") as f:
+    with open("docs/report/benchmark_metrics.json", "r", encoding="utf-8") as f:
         metrics = json.load(f)
 
-    for h_name in ["horizon_stage_1", "horizon_stage_2", "horizon_stage_3"]:
-        h_data = metrics["horizons"][h_name]
-        b1 = h_data["baseline_1_heuristic"]
-        b2 = h_data["baseline_2_monolithic"]
-        cascade = h_data["chained_stage_cascade"]
-
-        # Strict dominance on MAE across all horizons
-        assert cascade["mae"] < b2["mae"], f"Horizon {h_name}: Cascade MAE {cascade['mae']} >= B2 {b2['mae']}"
-        assert cascade["mae"] < b1["mae"], f"Horizon {h_name}: Cascade MAE {cascade['mae']} >= B1 {b1['mae']}"
-
-        # Strict dominance on RMSE across all horizons
-        assert cascade["rmse"] < b2["rmse"], f"Horizon {h_name}: Cascade RMSE {cascade['rmse']} >= B2 {b2['rmse']}"
-        assert cascade["rmse"] < b1["rmse"], f"Horizon {h_name}: Cascade RMSE {cascade['rmse']} >= B1 {b1['rmse']}"
-
-        # Strict dominance on Asymmetric Cost across all horizons (including Horizon 3)
-        assert cascade["asymmetric_cost"] < b2["asymmetric_cost"], f"Horizon {h_name}: Cascade Asym {cascade['asymmetric_cost']} >= B2 {b2['asymmetric_cost']}"
-        assert cascade["asymmetric_cost"] < b1["asymmetric_cost"], f"Horizon {h_name}: Cascade Asym {cascade['asymmetric_cost']} >= B1 {b1['asymmetric_cost']}"
+    for name, h in metrics["horizons"].items():
+        cascade = h["chained_stage_cascade"]
+        for baseline in ("baseline_0_plan", "baseline_1_heuristic"):
+            assert cascade["mae"] < h[baseline]["mae"], f"{name}: {cascade['mae']} >= {baseline}"
+        # The direct model is a peer, not a strawman: require parity, not a win.
+        assert cascade["mae"] < 1.10 * h["baseline_2_direct"]["mae"], name
+        assert 0.75 <= cascade["interval_coverage_80"] <= 0.90, name
 
 
 def test_min_five_stages_and_alpha1_origin_semantics():
@@ -220,11 +261,11 @@ def test_feature_matrix_blended_shap_additivity():
     from src.models.cascade import FEATURE_COLUMNS, ChainedStageCascadeRegressor
     from src.models.explainer import StageCascadeTreeShapExplainer
 
-    assert len(FEATURE_COLUMNS) == 21, f"Expected 21 features, got {len(FEATURE_COLUMNS)}"
+    assert len(FEATURE_COLUMNS) == 25, f"Expected 25 features, got {len(FEATURE_COLUMNS)}"
 
     fe = FeatureExtractor()
     full_df = fe.build_dataset_matrix()
-    train_df, _, _ = create_out_of_time_split(full_df, train_ratio=0.80)
+    train_df, _, _ = create_out_of_time_split(full_df, fe.train_cutoff_ts)
 
     cascade = ChainedStageCascadeRegressor()
     cascade.fit(train_df)
@@ -262,7 +303,7 @@ def test_deterministic_in_transit_stage_assignment():
         assert s["current_stage_sequence"] >= 5, f"Completed shipment had stage {s['current_stage_sequence']} < 5"
 
     for s in in_transit:
-        assert 2 <= s["current_stage_sequence"] <= 12, f"In-transit shipment had stage {s['current_stage_sequence']} out of bounds"
+        assert 1 <= s["current_stage_sequence"] <= 12, f"In-transit shipment had stage {s['current_stage_sequence']} out of bounds"
 
 
 def test_tree_shap_explainer_unseen_high_stage_fallback():

@@ -41,7 +41,7 @@ def init_database(db_path: Path = DEFAULT_DB_PATH) -> None:
         total_scheduled_duration_hours DOUBLE NOT NULL,
         total_actual_duration_hours DOUBLE NOT NULL,
         total_delay_hours DOUBLE NOT NULL,
-        status VARCHAR NOT NULL, -- 'SCHEDULED', 'IN_TRANSIT', 'COMPLETED', 'DELAYED'
+        status VARCHAR NOT NULL, -- 'PENDING', 'IN_TRANSIT', 'COMPLETED' as of the replay clock
         sla_breached BOOLEAN NOT NULL DEFAULT FALSE,
         current_stage_sequence INTEGER NOT NULL DEFAULT 5,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -82,7 +82,7 @@ def init_database(db_path: Path = DEFAULT_DB_PATH) -> None:
         active_shipments_24h INTEGER NOT NULL,
         avg_dwell_hours_24h DOUBLE NOT NULL,
         queue_utilization_ratio DOUBLE NOT NULL,
-        weather_severity_index DOUBLE NOT NULL DEFAULT 0.0
+        pace_ratio_24h DOUBLE NOT NULL DEFAULT 1.0
     );
     """)
 
@@ -109,6 +109,25 @@ def init_database(db_path: Path = DEFAULT_DB_PATH) -> None:
         FOREIGN KEY (shipment_id) REFERENCES shipments(shipment_id)
     );
     """)
+
+    # 5. Realized residual per corridor / hub, stamped with the time it became observable
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS stage_history (
+        history_key VARCHAR NOT NULL, -- 'T|<from>|<to>' or 'D|<hub>'
+        observed_ts TIMESTAMP NOT NULL,
+        residual_hours DOUBLE NOT NULL
+    );
+    """)
+
+    # 6. Facility names as published in the feed
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS hubs (
+        node_id VARCHAR PRIMARY KEY,
+        hub_name VARCHAR
+    );
+    """)
+
+    conn.execute("CREATE TABLE IF NOT EXISTS pipeline_metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);")
 
     # Create indexes for high-frequency queries
     conn.execute("CREATE INDEX IF NOT EXISTS idx_stages_shipment ON shipment_stages(shipment_id, stage_sequence);")

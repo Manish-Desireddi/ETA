@@ -18,6 +18,12 @@ from src.data.schema import get_db_connection
 from src.config import settings
 
 
+# Residuals are heavy-tailed (breakdowns, overnight holds); clipping keeps one trip from
+# dominating a sparse corridor.
+STAGE_HISTORY_CLIP_HOURS = 12.0
+STAGE_HISTORY_SHRINKAGE = 5.0
+
+
 class FeatureExtractor:
     """
     Constructs four-tier feature vectors for stage-transition models M_{s -> s+1}.
@@ -25,9 +31,9 @@ class FeatureExtractor:
     conditioned on projected arrival timestamps rather than actual realized future timestamps.
     """
 
-    def __init__(self, db_path: Optional[Path] = None, max_train_departure_ts: Optional[datetime.datetime] = None):
+    def __init__(self, db_path: Optional[Path] = None, train_cutoff_ts: Optional[datetime.datetime] = None):
         self.db_path = db_path if db_path is not None else settings.database_path
-        self.max_train_departure_ts = max_train_departure_ts
+        self.train_cutoff_ts = train_cutoff_ts
         self.route_stats: Dict[str, Dict[str, float]] = {}
         self.global_priors: Dict[str, float] = {
             "mean_delay": 0.5,
@@ -59,24 +65,19 @@ class FeatureExtractor:
         """
         Compute historical route priors (delay rate, duration CV), carrier on-time rates,
         stage dwell residual distributions, and node density lookups
-        from the database strictly bounded by max_train_departure_ts (zero forward leakage).
+        from trips that had already arrived by the training cutoff.
         Applies Laplace smoothing for low-frequency routes.
         """
         conn = get_db_connection(self.db_path, read_only=True)
 
-        # If not provided, establish the chronological 80% out-of-time train cutoff
-        if self.max_train_departure_ts is None:
-            cutoff_res = conn.execute("""
-                SELECT quantile_cont(scheduled_departure_ts, 0.80) FROM shipments;
-            """).fetchone()
-            if cutoff_res and cutoff_res[0] is not None:
-                self.max_train_departure_ts = cutoff_res[0]
+        if self.train_cutoff_ts is None:
+            row = conn.execute("SELECT value FROM pipeline_metadata WHERE key = 'train_cutoff_ts'").fetchone()
+            self.train_cutoff_ts = datetime.datetime.fromisoformat(row[0])
 
-        prior_clause = ""
-        params = []
-        if self.max_train_departure_ts is not None:
-            prior_clause = "WHERE scheduled_departure_ts <= ?"
-            params = [self.max_train_departure_ts]
+        # A trip's outcome is only known once it has arrived, so the training window is bounded
+        # by arrival. Bounding by departure would admit trips still on the road at the cutoff.
+        prior_clause = "WHERE actual_arrival_ts <= ?"
+        params = [self.train_cutoff_ts]
 
         # Compute global priors across training window
         global_stats = conn.execute(f"""
@@ -132,7 +133,7 @@ class FeatureExtractor:
             self.carrier_reliability_map[c_id] = self._carrier_prior(c_id, None)
 
         # Stage dwell residual mean and standard deviation for z-score calculation
-        stage_clause = "AND sh.scheduled_departure_ts <= ?" if params else ""
+        stage_clause = "AND sh.actual_arrival_ts <= ?" if params else ""
         stage_dwell_rows = conn.execute(f"""
             SELECT 
                 stage_sequence,
@@ -147,7 +148,7 @@ class FeatureExtractor:
             self.stage_dwell_stats[int(s_seq)] = (float(m_res), max(0.25, float(s_res if s_res is not None else 1.0)))
 
         # Learned stage scheduled medians
-        stage_where = "WHERE sh.scheduled_departure_ts <= ?" if params else ""
+        stage_where = "WHERE sh.actual_arrival_ts <= ?" if params else ""
         stage_sched_stats = conn.execute(f"""
             SELECT stage_sequence, MEDIAN(st.scheduled_duration_hours)
             FROM shipment_stages st
@@ -157,19 +158,23 @@ class FeatureExtractor:
         """, params).fetchall()
         self.stage_sched_medians = {int(s_seq): float(m_dur) for s_seq, m_dur in stage_sched_stats}
 
-        median_sched_dur = conn.execute("SELECT MEDIAN(scheduled_duration_hours) FROM shipment_stages;").fetchone()
+        median_sched_dur = conn.execute(f"""
+            SELECT MEDIAN(st.scheduled_duration_hours)
+            FROM shipment_stages st JOIN shipments sh USING (shipment_id) {stage_where};
+        """, params).fetchone()
         m_stage_dur = float(median_sched_dur[0] if median_sched_dur and median_sched_dur[0] is not None else 1.5)
         self.global_priors["median_stage_dur"] = m_stage_dur
 
         # Node telemetry for queue density and detour index lookup
         telemetry_rows = conn.execute("""
-            SELECT node_id, timestamp, active_shipments_24h, queue_utilization_ratio, weather_severity_index
+            SELECT node_id, timestamp, active_shipments_24h, queue_utilization_ratio, pace_ratio_24h
             FROM node_telemetry
             ORDER BY node_id, timestamp;
         """).fetchall()
 
         self.node_density_lookup = {}
         self._node_density_ts = {}
+        # Fallback medians come from the training window only.
         densities = []
         utils = []
         detours = []
@@ -177,9 +182,10 @@ class FeatureExtractor:
             d_val = float(density)
             u_val = float(util)
             w_val = float(detour)
-            densities.append(d_val)
-            utils.append(u_val)
-            detours.append(w_val)
+            if ts <= self.train_cutoff_ts:
+                densities.append(d_val)
+                utils.append(u_val)
+                detours.append(w_val)
             self.node_density_lookup.setdefault(n_id, []).append((d_val, u_val, w_val))
             self._node_density_ts.setdefault(n_id, []).append(ts)
 
@@ -188,7 +194,47 @@ class FeatureExtractor:
             self.global_priors["median_utilization"] = float(np.median(utils))
             self.global_priors["median_detour"] = float(np.median(detours))
 
+        self._load_stage_history(conn)
         conn.close()
+
+    def _load_stage_history(self, conn) -> None:
+        """Prefix sums per corridor / hub so an as-of mean is one bisect."""
+        clip = STAGE_HISTORY_CLIP_HOURS
+        rows = conn.execute("""
+            SELECT history_key, observed_ts, residual_hours FROM stage_history ORDER BY history_key, observed_ts
+        """).fetchall()
+        self._history_ts: Dict[str, List[datetime.datetime]] = {}
+        self._history_cumsum: Dict[str, List[float]] = {}
+        known = {"T": [0.0, 0], "D": [0.0, 0]}
+        for key, ts, residual in rows:
+            value = max(-clip, min(clip, float(residual)))
+            self._history_ts.setdefault(key, []).append(ts)
+            sums = self._history_cumsum.setdefault(key, [0.0])
+            sums.append(sums[-1] + value)
+            if ts <= self.train_cutoff_ts:
+                known[key[0]][0] += value
+                known[key[0]][1] += 1
+        self._history_prior = {kind: total / max(1, n) for kind, (total, n) in known.items()}
+
+    def stage_history_residual(
+        self, stage_type: str, from_node: str, to_node: str, as_of_ts: datetime.datetime
+    ) -> Tuple[float, float]:
+        """
+        (shrunken long-run mean, mean of last 5) residual on this corridor or hub, using only
+        outcomes observed before as_of_ts. Causal, so it needs no out-of-fold handling.
+        """
+        kind = "D" if str(stage_type).upper() == "DWELL" else "T"
+        key = f"D|{from_node}" if kind == "D" else f"T|{from_node}|{to_node}"
+        prior = self._history_prior[kind]
+        n = bisect.bisect_left(self._history_ts.get(key, []), as_of_ts)
+        if n == 0:
+            return prior, prior
+        sums = self._history_cumsum[key]
+        recent = min(n, 5)
+        return (
+            (sums[n] + STAGE_HISTORY_SHRINKAGE * prior) / (n + STAGE_HISTORY_SHRINKAGE),
+            (sums[n] - sums[n - recent]) / recent,
+        )
 
     def _route_prior(self, route_id: str, exclude_sid: Optional[str]) -> Dict[str, float]:
         """Laplace-smoothed route priors; exclude_sid removes that shipment's whole target fold."""
@@ -276,7 +322,8 @@ class FeatureExtractor:
         target_stage_sched_duration: Optional[float] = None,
         stage_type: Optional[str] = None,
         exclude_shipment_id: Optional[str] = None,
-        as_of_ts: Optional[datetime.datetime] = None
+        as_of_ts: Optional[datetime.datetime] = None,
+        target_nodes: Optional[Tuple[str, str]] = None
     ) -> Dict[str, float]:
         """
         Extract four-tier feature dictionary for predicting stage residual at target_stage_seq.
@@ -356,6 +403,10 @@ class FeatureExtractor:
         else:
             is_dwell = 1.0 if target_stage_seq % 2 == 0 else 0.0
 
+        kind = "DWELL" if is_dwell else "TRANSIT"
+        from_node, to_node = target_nodes if target_nodes is not None else ("", "")
+        history_mean, history_recent = self.stage_history_residual(kind, from_node, to_node, lookup_ts)
+
         return {
             # Tier 1
             "accumulated_delay_at_stage_s": acc_delay,
@@ -381,7 +432,11 @@ class FeatureExtractor:
             "sla_allowance": sla_allowance,
             "delay_to_sla_ratio": delay_to_sla_ratio,
             "stage_sequence": float(target_stage_seq),
-            "is_dwell_stage": is_dwell
+            "is_dwell_stage": is_dwell,
+            "planned_stage_hours": stage_sched_dur,
+            "remaining_planned_hours": remaining_hours + acc_delay,
+            "stage_history_mean_residual": history_mean,
+            "stage_history_recent_residual": history_recent
         }
 
     def build_dataset_matrix(self) -> pl.DataFrame:
@@ -428,11 +483,13 @@ class FeatureExtractor:
                     projected_start_ts=proj_start,
                     target_stage_sched_duration=float(target_stage["scheduled_duration_hours"]),
                     stage_type=target_stage.get("stage_type"),
-                    exclude_shipment_id=s_id
+                    exclude_shipment_id=s_id,
+                    target_nodes=(target_stage["from_node"], target_stage["to_node"])
                 )
 
                 feat["shipment_id"] = s_id
                 feat["scheduled_departure_ts"] = ship_dict["scheduled_departure_ts"]
+                feat["actual_arrival_ts"] = ship_dict["actual_arrival_ts"]
                 feat["target_stage_seq"] = k
                 feat["target_residual_hours"] = float(target_stage["duration_residual_hours"])
                 feat["target_actual_duration"] = float(target_stage["actual_duration_hours"])
