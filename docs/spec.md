@@ -62,7 +62,7 @@ To guarantee physical validity, predictions undergo monotonic isotonic projectio
 $$P_{10}^{(k)} \le P_{50}^{(k)} \le P_{90}^{(k)} \quad \forall k \in \{s+1, \dots, K\}$$
 
 ### Contract 2: Calibrated SLA Breach Probability
-Let $\tau_{\text{SLA}}$ be the contractually agreed maximum acceptable cumulative delay at destination stage $K$. An ensemble LightGBM classifier predicts:
+The feed has no contractual SLA. Let $\tau_{\text{SLA}}$ be the 80th percentile of training-trip overrun, relative to typical duration, at destination stage $K$. An ensemble LightGBM classifier predicts:
 $$p_{\text{raw}} = \mathbb{P}(\delta^{(K)} > \tau_{\text{SLA}} \mid X)$$
 which is passed through a **Platt-Calibrated (Sigmoid) Classifier** trained on out-of-fold GroupKFold validation splits to yield reliable, well-calibrated probabilities $P(\text{Breach}) \in [0, 1]$ satisfying:
 $$\mathbb{E}[\mathbb{I}(\delta^{(K)} > \tau_{\text{SLA}}) \mid P(\text{Breach}) = p] \approx p$$
@@ -79,11 +79,17 @@ These individual feature SHAP values are grouped into 4 high-level operational b
 ---
 
 ## 4. Anti-Leakage & Out-of-Time Protocols
-1. **Strict Temporal Partitioning**: Training and testing sets are partitioned chronologically by `scheduled_departure_ts` (80% Train, 20% Out-of-Time Test). Random cross-validation is strictly forbidden.
+1. **Strict Temporal Partitioning**: Training trips arrived by the cutoff and test trips departed after it. Trips on the road at the cutoff are in neither set.
 2. **Horizon Information Barrier**: When evaluating prediction at stage $s$, all downstream features ($k > s$) must use dynamically projected timestamps $\hat{T}^{(k)}$ rather than realized actual timestamps $T_{\text{act}}^{(k)}$.
-3. **Zero Synthetic Artifacts**: All distributions and stage durations derive from authentic multi-stage logistics movement telemetry.
+3. **Observed Labels Only**: Every transit and dwell duration comes from departure and arrival scans. Nothing is imputed.
 
 ---
 
-## 5. Dataset Provenance & Routing Baselines
-CascadeETA is trained, validated, and benchmarked on authentic Indian interstate freight telemetry from the **Delhivery Logistics Telemetry Dataset** (`ranitsarkar01/delhivery-dataset`). Highway corridors and scheduled baseline transit durations are computed using the **Open Source Routing Machine (OSRM)** distance and duration engine calibrated to commercial freight speeds, while hub dwell baselines utilize empirical 25th percentile ($P_{25}$) facility processing times. 
+## 5. Labels and Typical Durations
+Every row of a leg in the feed carries a cutoff scan and the remaining transit time. Adding the two gives the same arrival time on every row of a leg, to within one minute, for all 26,369 legs, and the earliest cutoff scan is the departure. Transit time and hub dwell are therefore observed. No stage is imputed.
+
+- **Journeys:** 2,350 trips with at least three legs and an unbroken chain of hubs (15,648 stages). Trips with a gap in the chain are excluded. Round trips are included.
+- **Typical duration:** the feed has no published schedule. Each leg and hub stop is planned at the median of its own earlier trips, as known when the trip departed. With fewer than five earlier trips it falls back to OSRM driving time scaled by the median pace for that vehicle type and distance.
+- **Late:** the feed has no contractual SLA. A trip is late when it overruns its typical duration by more than the 80th percentile of training trips.
+- **Replay clock:** the workspace is frozen at 3 Oct 2018, 04:26 IST. Status, and the furthest stage a forecast can start from, follow from that instant, so a truck on the road never exposes its outcome.
+- **Time zone:** scan times are treated as Indian local time.

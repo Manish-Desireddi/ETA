@@ -7,13 +7,11 @@
 ---
 
 ## Abstract
-Predicting Estimated Time of Arrival (ETA) in multi-stage freight transportation presents fundamental challenges due to the non-linear, compounding nature of logistics delays. Conventional point-estimate regression models predict end-to-end transit duration from initial origin features, treating intermediate waypoints as passive nodes. In reality, an upstream delay can trigger non-linear rollover cliffs ($\alpha_k \gg 1.0$) when shipments miss strict consolidation dispatch windows, terminal tidal gates, or customs operating shifts. We present **CascadeETA**, an end-to-end system combining:
-1. Authentic multi-stage journey reconstruction with a kinematically bounded monotonicity imputer ($T_1 \le T_2 \le \dots \le T_K$),
-2. A Chained Stage-Cascade LightGBM quantile regression engine ($\alpha \in \{0.10, 0.50, 0.90\}$) enforcing monotonic non-crossing intervals,
-3. A Platt-calibrated (sigmoid) destination SLA breach classifier, and
-4. TreeSHAP feature attribution decomposing variance into four operational buckets.
+CascadeETA forecasts arrival times for multi-leg truck trips from scan data. It rebuilds each trip as alternating transit and hub-dwell stages with observed start and end times, forecasts the remaining stages one after another with LightGBM quantile models, and reports an 80% arrival interval, a calibrated late-arrival probability and a TreeSHAP attribution per stage.
 
-Benchmarking across 250 authentic multi-stage journeys (1,576 discrete stages; 200 train, 50 held-out out-of-time test) sourced from the Delhivery Logistics Telemetry Dataset (`ranitsarkar01/delhivery-dataset`) and Open Source Routing Machine (OSRM) shows the chained cascade outperforming both baselines at every horizon, reducing Stage 1 MAE by **33.6%** (1.409h vs 2.123h for monolithic LightGBM; 95% CI 1.064–1.818) and asymmetric late-arrival cost by **27.3%** (2.124 vs 2.922). The SLA breach classifier reaches an overall **ROC-AUC of 0.979** (PR-AUC: **0.957**, F1-score: **0.889**, Brier score: **0.064**) on leakage-controlled features.
+On 470 out-of-time trips from the Delhivery feed, mean ETA error is 0.94 h after the first stage and 0.80 h after the fourth, against 1.04 h and 0.83 h for each leg's own typical duration. The 80% interval covers 80% to 83% of arrivals. A direct LightGBM with the same information is 2 to 3 minutes more accurate, so chaining is justified by the per-stage output, not by accuracy.
+
+Earlier versions of this report scored against partly imputed arrivals on 50 trips. Those figures are withdrawn.
 
 ---
 
@@ -38,15 +36,19 @@ $$\alpha_k = (1 + \gamma_k) + \frac{\epsilon^{(k)}}{\delta^{(k-1)}}$$
 - $\alpha_k = 1.0$: **Linear Transmission** (delay transfers without structural distortion, $\Delta d^{(k)} = 0$).
 - $\alpha_k > 1.0$: **Compounding Rollover** (delay triggers a missed dispatch cutoff, gate slot, or weekend rollover, $\Delta d^{(k)} > 0$).
 
-### 1.3 Kinematic Monotonicity Imputer
-When an intermediate hub arrival timestamp $T_{\text{arr}}^{(k)}$ is missing between valid departure scans $T_{\text{dep}}^{(k-1)}$ and $T_{\text{dep}}^{(k)}$, the Kinematic Monotonicity Imputer computes:
-$$\hat{T}_{\text{arr}}^{(k)} = T_{\text{dep}}^{(k-1)} + \left( T_{\text{dep}}^{(k)} - T_{\text{dep}}^{(k-1)} \right) \cdot \frac{\mu_{\text{transit}}^{(k-1 \to k)}}{\mu_{\text{transit}}^{(k-1 \to k)} + \mu_{\text{dwell}}^{(k)}}$$
-where $\mu_{\text{transit}}$ is the route empirical mean transit time and $\mu_{\text{dwell}}$ is the node empirical mean dwell time. Because the bounded share satisfies $0.20 \le \frac{\mu_{\text{transit}}}{\mu_{\text{transit}} + \mu_{\text{dwell}}} \le 0.85$, chronological monotonicity is strictly guaranteed:
-$$T_1 \le T_2 \le \dots \le T_K, \quad \text{tagged with } \text{is\_imputed\_flag} = \text{True}$$
+### 1.3 Labels From Observed Scans
+
+Every row of a leg in the feed carries a cutoff scan and the remaining transit time. Adding the two gives the same arrival time on every row of a leg, to within one minute, for all 26,369 legs, and the earliest cutoff scan is the departure. Transit time and hub dwell are therefore observed. No stage is imputed.
+
+- **Journeys:** 2,350 trips with at least three legs and an unbroken chain of hubs (15,648 stages). Trips with a gap in the chain are excluded. Round trips are included.
+- **Typical duration:** the feed has no published schedule. Each leg and hub stop is planned at the median of its own earlier trips, as known when the trip departed. With fewer than five earlier trips it falls back to OSRM driving time scaled by the median pace for that vehicle type and distance.
+- **Late:** the feed has no contractual SLA. A trip is late when it overruns its typical duration by more than the 80th percentile of training trips.
+- **Replay clock:** the workspace is frozen at 3 Oct 2018, 04:26 IST. Status, and the furthest stage a forecast can start from, follow from that instant, so a truck on the road never exposes its outcome.
+- **Time zone:** scan times are treated as Indian local time.
 
 ---
 
-## 2. Four-Tier Cross-Stage Feature Space (21 Operational Predictors)
+## 2. Four-Tier Cross-Stage Feature Space (25 Operational Predictors)
 
 | Tier | Feature Name | Description | Formula / Operational Source |
 | :--- | :--- | :--- | :--- |
@@ -61,94 +63,93 @@ $$T_1 \le T_2 \le \dots \le T_K, \quad \text{tagged with } \text{is\_imputed\_fl
 | | `hours_until_next_cutoff` | Hours until nearest shift or Friday cliff | Distance to 14:00, 21:00 or Fri 20:00 |
 | | `is_dwell_stage` | Binary indicator for node dwell vs transit edge | $\mathbb{I}(\text{type} = \text{DWELL})$ |
 | **Tier 3: Queue Dynamics & Network Congestion** | `node_arrival_density_24h` | Rolling active shipments at downstream hub | Endogenous telemetry join |
-| | `queue_utilization_ratio` | Facility capacity saturation proxy | $\min(0.95, \frac{\text{arrivals}}{30})$ |
+| | `queue_utilization_ratio` | Facility capacity saturation proxy | $\min(0.95, \text{arrivals} / P_{95})$, per hub |
 | | `littles_law_queue_proxy` | Non-linear queueing delay factor | $\frac{\rho}{1 - \rho}$ |
 | | `congestion_x_baseline_dwell` | Congestion $\times$ scheduled dwell interaction | $\text{density} \times d_{\text{sched}}$ |
-| **Tier 4: Route Context & SLA Buffer Margins** | `corridor_detour_index` | Detour ratio of OSRM route to geodesic | $D_{\text{osrm}} / D_{\text{haversine}}$ |
+| **Tier 4: Route Context & Lateness Margin** | `corridor_detour_index` | Mean pace of arrivals at the hub, last 24h | $d_{\text{act}} / d_{\text{plan}}$ |
 | | `route_hist_delay_rate` | Out-of-fold historical mean route delay | Target-encoded route prior |
 | | `route_duration_cv` | Route duration volatility coefficient of variation | $\sigma / \mu$ |
 | | `carrier_reliability_score` | Historical on-time compliance score | Empirical SLA pass rate |
 | | `sla_allowance` | Margin between committed SLA and scheduled duration | $T_{\text{sla}} - \sum d_{\text{sched}}$ |
 | | `delay_to_sla_ratio` | Proportion of SLA allowance consumed by delay | $\delta^{(s)} / \text{allowance}$ |
+| | `planned_stage_hours` | Typical duration of the target stage | Median of earlier trips |
+| | `remaining_planned_hours` | Typical duration of all remaining stages | Sum of plans |
+| | `stage_history_mean_residual` | Past overrun on this leg or hub, shrunken mean | As of forecast time |
+| | `stage_history_recent_residual` | Mean overrun of its last five trips | As of forecast time |
 
 ---
 
-## 3. Experimental Benchmarks & Evaluation
+## 3. Results
 
-### 3.1 Stage-to-Stage Delay Autocorrelation
-Calculated strictly on the Out-of-Time training split:
-- **Stage 1 $\to$ Stage 2:** $\text{Corr} = \mathbf{0.859}$
-- **Stage 2 $\to$ Stage 3:** $\text{Corr} = \mathbf{0.964}$
-- **Stage 3 $\to$ Stage 4:** $\text{Corr} = \mathbf{0.969}$
-- **Stage 4 $\to$ Stage 5:** $\text{Corr} = \mathbf{0.895}$
-- **Stage 5 $\to$ Stage 6:** $\text{Corr} = \mathbf{0.983}$
-- **Stage 6 $\to$ Stage 7:** $\text{Corr} = \mathbf{0.974}$
-- **Stage 7 $\to$ Stage 8:** $\text{Corr} = \mathbf{0.998}$
+Scored on 470 trips that departed after the training cutoff, against the observed final arrival scan. Errors are ETA errors in hours.
 
-The strong downstream autocorrelation ($> 0.85$ across active multi-leg transitions) mathematically confirms the sequential cascade hypothesis.
+| Forecast made | Typical plan | Stage-mean heuristic | Direct LightGBM | Chained cascade | Cascade 95% CI | Median error |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| After stage 1 | 1.04 | 1.27 | 0.89 | **0.94** | 0.81 to 1.08 | 0.47 |
+| After stage 2 | 0.96 | 1.20 | 0.86 | **0.91** | 0.78 to 1.05 | 0.49 |
+| After stage 3 | 0.93 | 1.18 | 0.83 | **0.88** | 0.74 to 1.02 | 0.44 |
+| After stage 4 | 0.83 | 1.10 | 0.76 | **0.80** | 0.67 to 0.94 | 0.35 |
 
-### 3.2 Multi-Horizon Model Comparison
-Evaluated on 50 held-out Out-of-Time test shipments (322 test stage records) across decision horizons:
+| Forecast made | 80% interval coverage | Interval width (h) | Late-risk AUC | Brier | Brier of base rate |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| After stage 1 | 83% | 2.9 | 0.83 | 0.083 | 0.122 |
+| After stage 2 | 82% | 2.7 | 0.84 | 0.081 | 0.122 |
+| After stage 3 | 80% | 2.5 | 0.86 | 0.077 | 0.122 |
+| After stage 4 | 80% | 2.4 | 0.87 | 0.077 | 0.122 |
 
-| Inspection Horizon | Model | MAE (hours) | MAE 95% CI | RMSE (hours) | Pinball $P_{10}$ | Pinball $P_{50}$ | Pinball $P_{90}$ | 80% Coverage | Asym. Cost ($2\times$) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Horizon 1 (Origin Departure)** | Baseline 1 (Heuristic) | 3.603 | — | 4.669 | — | — | — | — | 5.088 |
-| | Baseline 2 (Monolithic) | 2.123 | — | 2.694 | — | — | — | — | 2.922 |
-| | **Chained Cascade (Ours)** | **1.409** | 1.064–1.818 | **1.971** | 0.256 | 0.705 | 0.408 | **90%** | **2.124** |
-| **Horizon 2 (Consolidation Dwell)** | Baseline 1 (Heuristic) | 2.991 | — | 4.050 | — | — | — | — | 4.277 |
-| | Baseline 2 (Monolithic) | 2.103 | — | 2.695 | — | — | — | — | 2.928 |
-| | **Chained Cascade (Ours)** | **1.374** | 1.004–1.829 | **2.014** | 0.242 | 0.687 | 0.412 | **76%** | **2.111** |
-| **Horizon 3 (Mid-Corridor Linehaul)** | Baseline 1 (Heuristic) | 2.334 | — | 3.199 | — | — | — | — | 3.282 |
-| | Baseline 2 (Monolithic) | 1.962 | — | 2.478 | — | — | — | — | 2.642 |
-| | **Chained Cascade (Ours)** | **1.063** | 0.767–1.457 | **1.631** | 0.191 | 0.531 | 0.309 | **86%** | **1.609** |
-| **Horizon 4 (Final Approach)** | Baseline 1 (Heuristic) | 2.097 | — | 2.962 | — | — | — | — | 2.986 |
-| | Baseline 2 (Monolithic) | 1.926 | — | 2.422 | — | — | — | — | 2.576 |
-| | **Chained Cascade (Ours)** | **1.019** | 0.719–1.388 | **1.603** | 0.194 | 0.510 | 0.307 | **76%** | **1.468** |
+- **Against the plan:** the cascade cuts MAE by 10% after stage 1 and 4% after stage 4. Most of the accuracy comes from planning each leg on its own history.
+- **Against a direct model:** a single LightGBM given the same information is slightly more accurate, by 0.03 to 0.05 h (2 to 3 minutes). The gap is statistically clear after stages 1 to 3. Chaining is therefore not an accuracy gain here. It is used because it yields the per-stage forecast that the timeline, attribution and simulator need.
+- **Late risk:** AUC 0.85 overall and 0.80 when trips already past the threshold are excluded.
 
-### Key Benchmark Takeaways
-1. **Horizon Dominance:** The Chained Stage-Cascade outperforms both baselines on MAE, RMSE and asymmetric cost at every horizon. MAE reduction versus the monolithic LightGBM: 33.6%, 34.7%, 45.8% and 47.1% at Horizons 1 to 4.
-1. **Stage 1 Error:** MAE **1.409h** (95% bootstrap CI 1.064–1.818) vs 2.123h for Baseline 2 and 3.603h for Baseline 1.
-1. **Asymmetric Operational Cost ($2\times$ late penalty):** 2.124 vs 2.922 at Stage 1, 2.111 vs 2.928 at Stage 2, 1.609 vs 2.642 at Stage 3, 1.468 vs 2.576 at Stage 4.
-1. **Interval Calibration:** 80% interval coverage is 90%, 76%, 86%, 76% at Horizons 1 to 4 against a nominal 80%. Each horizon is scored on 50 shipments, so the coverage CIs are wide (e.g. Horizon 2: 0.640–0.860).
-1. **Destination SLA Breach Classifier:**
-  - **Horizon 1:** ROC-AUC: **0.989** (95% CI 0.961–1.000), PR-AUC: **0.982**, F1-Score: **0.889**, Brier: **0.057**
-  - **Horizon 2:** ROC-AUC: **0.968** (95% CI 0.915–1.000), PR-AUC: **0.939**, F1-Score: **0.889**, Brier: **0.068**
-  - **Horizon 3:** ROC-AUC: **0.975** (95% CI 0.931–1.000), PR-AUC: **0.952**, F1-Score: **0.889**, Brier: **0.066**
-  - **Horizon 4:** ROC-AUC: **0.971** (95% CI 0.925–0.998), PR-AUC: **0.951**, F1-Score: **0.865**, Brier: **0.073**
-  - **Overall Test Set (150 horizon-level predictions):** ROC-AUC: **0.979** (95% CI 0.958–0.993), PR-AUC: **0.957**, F1-Score: **0.889**, Brier: **0.064**
+| Forecast made | Cascade minus direct, MAE (h) | 95% CI |
+| :--- | ---: | ---: |
+| After stage 1 | +0.052 | 0.00 to 0.12 |
+| After stage 2 | +0.051 | 0.01 to 0.10 |
+| After stage 3 | +0.047 | 0.01 to 0.08 |
+| After stage 4 | +0.033 | -0.01 to 0.08 |
 
-### Evaluation Methodology and Leakage Controls
-- **Out-of-fold target encoding:** route and carrier priors for a training shipment are computed with its whole fold (5 folds) excluded. Leave-one-out encoding was rejected because trees decode it back into the label (train Brier 0.0, test collapse).
-- **Telemetry causality:** realized stage duration and pace appear only at END events, and rollouts read telemetry only up to the inspection timestamp.
-- **Rollout-aware training:** stage models are refit on rows built from grouped out-of-fold cascade rollouts, so they train on predicted upstream state, which is what they see at inference.
-- **Conformal intervals:** the remaining-delay interval is the summed P50 shifted by split-conformal ratios fitted on out-of-fold rollouts, scaled by each rollout's summed P10–P90 spread. Summing per-stage quantiles directly assumes perfectly correlated errors and mis-covers.
-- **Breach probability:** a blend of the standalone classifier (weight 0.15) and a Platt-scaled SLA z-score from the cascade (weight 0.85).
-- **Uncertainty reporting:** bootstrap 95% CIs over shipments. AUC is reported as null when a test slice has a single class; no fallback values are substituted.
-- **Known limits:** 50 test shipments per horizon; Horizon 4 has few training journeys with six or more stages; the Horizon 2 and 4 coverage sits below the 80% target.
+### Backtest
 
----
+Each row rebuilds the plan, thresholds, priors and models using only trips that had arrived by that cutoff.
 
-## 4. Instance-Level Case Study: Delayed Freight Shipment
+| Trained on trips arrived by | Train / test trips | Cascade MAE (h), stages 1 to 4 | Direct MAE (h) | Plan MAE (h) | Coverage |
+| :--- | ---: | :--- | :--- | :--- | :--- |
+| 2018-09-22 03:58 | 1,050 / 354 | 1.35 / 1.34 / 1.18 / 1.08 | 1.32 / 1.33 / 1.21 / 1.07 | 1.47 / 1.39 / 1.25 / 1.11 | 81% / 81% / 80% / 77% |
+| 2018-09-25 22:05 | 1,487 / 353 | 1.14 / 1.09 / 1.01 / 1.01 | 1.04 / 0.98 / 0.93 / 0.89 | 1.23 / 1.15 / 1.06 / 1.02 | 80% / 79% / 78% / 73% |
+| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.94 / 0.91 / 0.88 / 0.80 | 0.89 / 0.86 / 0.83 / 0.76 | 1.04 / 0.96 / 0.93 / 0.83 | 83% / 82% / 80% / 80% |
 
-- **Trip ID:** trip-153721834717774994
-- **Corridor Route:** CORRIDOR_IND712_IND501 (IND712311AAA $\to$ IND501359AAE)
-- **Carrier:** DELHIVERY_FTL
-- **Scheduled Duration:** 19.95 hours (SLA Target: 21.45 hours)
-- **Actual Realized Duration:** 38.67 hours (+18.72 hours total delay, SLA Breached)
-- **Propagation Dynamics:**
-  - Stage 1 (Origin Drayage & Dispatch): Dispatched late (+4.52h residual, $T_{\text{act}} = 9.73\text{h}$)
-  - Stage 2 (Origin Consolidation Hub): Dwell queue delay (+1.67h residual, $T_{\text{act}} = 2.67\text{h}$, $\alpha_2 = 1.37$)
-  - Stage 3 (Corridor Linehaul Transit Leg 2): Transit linehaul shock (+3.18h residual, $T_{\text{act}} = 8.68\text{h}$, $\alpha_3 = 1.51$)
-  - Stage 4 (Intermediate Clearance & Sorting): Sorting rollover (+2.09h residual, $T_{\text{act}} = 3.09\text{h}$, $\alpha_4 = 1.22$)
-  - Stage 5 (Destination Last-Mile Delivery): Terminal last-mile delay (+7.27h residual, $T_{\text{act}} = 14.50\text{h}$, $\alpha_5 = 1.63$)
-- **TreeSHAP Attribution Breakdown at Stage 3 (Next Predicted Stage 4):**
-  - Upstream Inherited Delay: $+0.052\text{ hours}$
-  - Hub Queue Congestion: $+0.021\text{ hours}$
-  - Customs & Schedule Cutoff Alignment: $+0.118\text{ hours}$
-  - Route Resistance Dynamics: $+0.823\text{ hours}$
-  - Final Predicted Residual Shock: $+1.014\text{ hours}$
-- **Outcome:** The system accurately identified the compounding delay risk at Stage 3, producing an SLA breach probability $> 0.90$ (calibrated 0.916) and enabling predictive intervention before destination delivery failure.
+### Late-risk calibration
 
+| Predicted late risk | Forecasts | Mean predicted | Observed late |
+| :--- | ---: | ---: | ---: |
+| 0% to 10% | 920 | 4% | 4% |
+| 10% to 30% | 645 | 18% | 11% |
+| 30% to 60% | 210 | 42% | 34% |
+| 60% to 80% | 43 | 69% | 72% |
+| 80% to 100% | 62 | 92% | 98% |
+
+### Stage-to-stage delay autocorrelation (training trips)
+
+| Stages | Correlation of cumulative delay |
+| :--- | ---: |
+| 1 to 2 | 0.85 |
+| 2 to 3 | 0.92 |
+| 3 to 4 | 0.91 |
+| 4 to 5 | 0.68 |
+| 5 to 6 | 0.77 |
+| 6 to 7 | 0.80 |
+
+### Method
+
+- **Split:** training trips had arrived by the cutoff and test trips departed after it. The 40 trips on the road at the cutoff are in neither set.
+- **Leg and hub history:** past overruns are read as of the forecast time, so an outcome is invisible until it has happened.
+- **Route and vehicle priors:** out-of-fold for training trips.
+- **Hub load:** counts every truck in the feed, not only the modelled trips.
+- **Rollout-aware training:** later stages are trained on predicted upstream state, which is what they see at inference.
+- **Intervals:** split-conformal, fitted on out-of-fold rollouts.
+- **Tuning:** the weights of the central estimate were chosen on a chronological split inside the training window. The definition of "typical duration" was revised after seeing headline test results, so treat small differences between versions with care.
+
+**Known limits:** the feed covers 24 days, so there is no seasonality. Forecasts run from the last completed stage and do not use how long the current stage has already taken. Simulator effects are heuristic, not learned from interventions.
 
 ---
 

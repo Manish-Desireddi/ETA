@@ -1,7 +1,7 @@
 # CascadeETA: Non-Linear Delay Propagation & Uncertainty Quantification in Multi-Stage Freight Networks
 
 - **Author:** Manish Kumar Desireddi
-- **Architecture:** Chained Stage-Cascade LightGBM Quantile Regressor, Kinematic Monotonicity Imputer, Platt-Calibrated SLA Breach Classifier, TreeSHAP Feature Attribution & Next.js Reactive Control Plane.
+- **Architecture:** Chained Stage-Cascade LightGBM Quantile Regressor, Scan-Level Label Reconstruction, Calibrated Late-Arrival Risk, TreeSHAP Feature Attribution & Next.js Reactive Control Plane.
 
 ---
 
@@ -36,18 +36,15 @@ Decomposing the residual shock $`\Delta d^{(k)} = \gamma_k \delta^{(k-1)} + \eps
 2. **Linear Transmission** ($`\alpha_k = 1.0`$): Lateness transfers to downstream legs without distortion ($`\Delta d^{(k)} = 0`$).
 3. **Compounding Rollover** ($`\alpha_k > 1.0`$): A marginal upstream delay causes missed shift cutoffs, gate slots, or weekend rollovers, inducing severe compounding delay shocks ($`\Delta d^{(k)} > 0`$).
 
-### 1.3 Kinematic Monotonicity Imputer
-Real-world logistics telemetry suffers from transponder dropouts and missing intermediate gate scans. When an intermediate arrival timestamp $`T_{\text{arr}}^{(k)}`$ is missing between valid departure scans $`T_{\text{dep}}^{(k-1)}`$ and $`T_{\text{dep}}^{(k)}`$, the Kinematic Monotonicity Imputer estimates:
+### 1.3 Labels From Observed Scans
 
-```math
-\hat{T}_{\text{arr}}^{(k)} = T_{\text{dep}}^{(k-1)} + \left( T_{\text{dep}}^{(k)} - T_{\text{dep}}^{(k-1)} \right) \cdot \frac{\mu_{\text{transit}}^{(k-1 \to k)}}{\mu_{\text{transit}}^{(k-1 \to k)} + \mu_{\text{dwell}}^{(k)}}
-```
+Every row of a leg in the feed carries a cutoff scan and the remaining transit time. Adding the two gives the same arrival time on every row of a leg, to within one minute, for all 26,369 legs, and the earliest cutoff scan is the departure. Transit time and hub dwell are therefore observed. No stage is imputed.
 
-where $`\mu_{\text{transit}}`$ is the route empirical mean transit time and $`\mu_{\text{dwell}}`$ is the node empirical mean processing dwell. Monotonicity bounds enforce $`0.20 \le \text{transit\_share} \le 0.85`$, mathematically guaranteeing:
-
-```math
-T_1 \le T_2 \le \dots \le T_K, \quad \text{tagged with } \text{is\_imputed\_flag} = \text{True}
-```
+- **Journeys:** 2,350 trips with at least three legs and an unbroken chain of hubs (15,648 stages). Trips with a gap in the chain are excluded. Round trips are included.
+- **Typical duration:** the feed has no published schedule. Each leg and hub stop is planned at the median of its own earlier trips, as known when the trip departed. With fewer than five earlier trips it falls back to OSRM driving time scaled by the median pace for that vehicle type and distance.
+- **Late:** the feed has no contractual SLA. A trip is late when it overruns its typical duration by more than the 80th percentile of training trips.
+- **Replay clock:** the workspace is frozen at 3 Oct 2018, 04:26 IST. Status, and the furthest stage a forecast can start from, follow from that instant, so a truck on the road never exposes its outcome.
+- **Time zone:** scan times are treated as Indian local time.
 
 ---
 
@@ -76,16 +73,15 @@ For every inspection stage $`s \in \{1, \dots, K-1\}`$, CascadeETA delivers a un
 flowchart TD
     subgraph DataLayer ["Data & Telemetry Layer (DuckDB + Polars)"]
         Raw["Real Telemetry (Delhivery Logistics Dataset)"]
-        Adapter["ColumnMappingConfig Dynamic Schema Adapter"]
-        Pipeline["Multi-Stage Pipeline (K = 2M - 1 Topology Engine)"]
-        Imputer["Kinematic Monotonicity Imputer (T1 <= T2 <= ... <= TK)"]
+        Pipeline["Departure and Arrival Scans per Leg (K = 2M - 1 Stages)"]
+        Plan["Typical Durations From Earlier Trips"]
         DB[("DuckDB Database: data/eta.duckdb")]
         
-        Raw --> Adapter --> Pipeline --> Imputer --> DB
+        Raw --> Pipeline --> Plan --> DB
     end
 
     subgraph MLLayer ["Sequential Chained Stage-Cascade ML Engine"]
-        Splitter["Chronological Out-of-Time Train/Test Split (80/20)"]
+        Splitter["Split at One Instant: Arrived Before / Departed After"]
         FeatureEng["Four-Tier Dynamic Feature Extractor"]
         StageCascade["Chained Stage-Cascade LightGBM (P10, P50, P90)"]
         PlattCalib["Platt-Calibrated SLA Breach Classifier"]
@@ -128,58 +124,66 @@ flowchart TD
 
 ---
 
-## 4. Empirical Evaluation & Benchmarks
+## 4. Results
 
-Benchmarked across 250 authentic multi-stage journeys (1,576 discrete stages; 200 train, 50 held-out out-of-time test journeys) derived from the verified Delhivery Logistics Telemetry Dataset (`ranitsarkar01/delhivery-dataset`) and Open Source Routing Machine (OSRM):
+Scored on 470 trips that departed after the training cutoff, against the observed final arrival scan. Errors are ETA errors in hours.
 
-### Point accuracy
+| Forecast made | Typical plan | Stage-mean heuristic | Direct LightGBM | Chained cascade | Cascade 95% CI | Median error |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| After stage 1 | 1.04 | 1.27 | 0.89 | **0.94** | 0.81 to 1.08 | 0.47 |
+| After stage 2 | 0.96 | 1.20 | 0.86 | **0.91** | 0.78 to 1.05 | 0.49 |
+| After stage 3 | 0.93 | 1.18 | 0.83 | **0.88** | 0.74 to 1.02 | 0.44 |
+| After stage 4 | 0.83 | 1.10 | 0.76 | **0.80** | 0.67 to 0.94 | 0.35 |
 
-| Horizon | Model | MAE (h) | MAE 95% CI | RMSE (h) | Asymmetric cost (2× late penalty) |
-| :--- | :--- | ---: | ---: | ---: | ---: |
-| **Horizon 1 (Origin Departure)** | Constant-offset heuristic | 3.603 | — | 4.669 | 5.088 |
-| | Flat monolithic LightGBM | 2.123 | — | 2.694 | 2.922 |
-| | **Chained stage-cascade (ours)** | **1.409** | 1.064–1.818 | **1.971** | **2.124** |
-| **Horizon 2 (Consolidation Dwell)** | Constant-offset heuristic | 2.991 | — | 4.050 | 4.277 |
-| | Flat monolithic LightGBM | 2.103 | — | 2.695 | 2.928 |
-| | **Chained stage-cascade (ours)** | **1.374** | 1.004–1.829 | **2.014** | **2.111** |
-| **Horizon 3 (Mid-Corridor Linehaul)** | Constant-offset heuristic | 2.334 | — | 3.199 | 3.282 |
-| | Flat monolithic LightGBM | 1.962 | — | 2.478 | 2.642 |
-| | **Chained stage-cascade (ours)** | **1.063** | 0.767–1.457 | **1.631** | **1.609** |
-| **Horizon 4 (Final Approach)** | Constant-offset heuristic | 2.097 | — | 2.962 | 2.986 |
-| | Flat monolithic LightGBM | 1.926 | — | 2.422 | 2.576 |
-| | **Chained stage-cascade (ours)** | **1.019** | 0.719–1.388 | **1.603** | **1.468** |
+| Forecast made | 80% interval coverage | Interval width (h) | Late-risk AUC | Brier | Brier of base rate |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| After stage 1 | 83% | 2.9 | 0.83 | 0.083 | 0.122 |
+| After stage 2 | 82% | 2.7 | 0.84 | 0.081 | 0.122 |
+| After stage 3 | 80% | 2.5 | 0.86 | 0.077 | 0.122 |
+| After stage 4 | 80% | 2.4 | 0.87 | 0.077 | 0.122 |
 
-### Quantile and interval quality (cascade)
+- **Against the plan:** the cascade cuts MAE by 10% after stage 1 and 4% after stage 4. Most of the accuracy comes from planning each leg on its own history.
+- **Against a direct model:** a single LightGBM given the same information is slightly more accurate, by 0.03 to 0.05 h (2 to 3 minutes). The gap is statistically clear after stages 1 to 3. Chaining is therefore not an accuracy gain here. It is used because it yields the per-stage forecast that the timeline, attribution and simulator need.
+- **Late risk:** AUC 0.85 overall and 0.80 when trips already past the threshold are excluded.
 
-| Horizon | Pinball P10 | Pinball P50 | Pinball P90 | 80% coverage |
-| :--- | ---: | ---: | ---: | ---: |
-| Horizon 1 (Origin Departure) | 0.256 | 0.705 | 0.408 | **90%** |
-| Horizon 2 (Consolidation Dwell) | 0.242 | 0.687 | 0.412 | **76%** |
-| Horizon 3 (Mid-Corridor Linehaul) | 0.191 | 0.531 | 0.309 | **86%** |
-| Horizon 4 (Final Approach) | 0.194 | 0.510 | 0.307 | **76%** |
+| Forecast made | Cascade minus direct, MAE (h) | 95% CI |
+| :--- | ---: | ---: |
+| After stage 1 | +0.052 | 0.00 to 0.12 |
+| After stage 2 | +0.051 | 0.01 to 0.10 |
+| After stage 3 | +0.047 | 0.01 to 0.08 |
+| After stage 4 | +0.033 | -0.01 to 0.08 |
 
-### Benchmark Highlights
+### Backtest
 
-- **Horizon Dominance:** The Chained Stage-Cascade outperforms both baselines on MAE, RMSE and asymmetric cost at every horizon. MAE reduction versus the monolithic LightGBM: 33.6%, 34.7%, 45.8% and 47.1% at Horizons 1 to 4.
-- **Stage 1 Error:** MAE **1.409h** (95% bootstrap CI 1.064–1.818) vs 2.123h for Baseline 2 and 3.603h for Baseline 1.
-- **Asymmetric Operational Cost** ($`2\times`$ late penalty): 2.124 vs 2.922 at Stage 1, 2.111 vs 2.928 at Stage 2, 1.609 vs 2.642 at Stage 3, 1.468 vs 2.576 at Stage 4.
-- **Interval Calibration:** 80% interval coverage is 90%, 76%, 86%, 76% at Horizons 1 to 4 against a nominal 80%. Each horizon is scored on 50 shipments, so the coverage CIs are wide (e.g. Horizon 2: 0.640–0.860).
-- **Destination SLA Breach Classifier:**
-  - **Horizon 1:** ROC-AUC: **0.989** (95% CI 0.961–1.000), PR-AUC: **0.982**, F1-Score: **0.889**, Brier: **0.057**
-  - **Horizon 2:** ROC-AUC: **0.968** (95% CI 0.915–1.000), PR-AUC: **0.939**, F1-Score: **0.889**, Brier: **0.068**
-  - **Horizon 3:** ROC-AUC: **0.975** (95% CI 0.931–1.000), PR-AUC: **0.952**, F1-Score: **0.889**, Brier: **0.066**
-  - **Horizon 4:** ROC-AUC: **0.971** (95% CI 0.925–0.998), PR-AUC: **0.951**, F1-Score: **0.865**, Brier: **0.073**
-  - **Overall Test Set (150 horizon-level predictions):** ROC-AUC: **0.979** (95% CI 0.958–0.993), PR-AUC: **0.957**, F1-Score: **0.889**, Brier: **0.064**
+Each row rebuilds the plan, thresholds, priors and models using only trips that had arrived by that cutoff.
 
-### Evaluation Methodology and Leakage Controls
+| Trained on trips arrived by | Train / test trips | Cascade MAE (h), stages 1 to 4 | Direct MAE (h) | Plan MAE (h) | Coverage |
+| :--- | ---: | :--- | :--- | :--- | :--- |
+| 2018-09-22 03:58 | 1,050 / 354 | 1.35 / 1.34 / 1.18 / 1.08 | 1.32 / 1.33 / 1.21 / 1.07 | 1.47 / 1.39 / 1.25 / 1.11 | 81% / 81% / 80% / 77% |
+| 2018-09-25 22:05 | 1,487 / 353 | 1.14 / 1.09 / 1.01 / 1.01 | 1.04 / 0.98 / 0.93 / 0.89 | 1.23 / 1.15 / 1.06 / 1.02 | 80% / 79% / 78% / 73% |
+| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.94 / 0.91 / 0.88 / 0.80 | 0.89 / 0.86 / 0.83 / 0.76 | 1.04 / 0.96 / 0.93 / 0.83 | 83% / 82% / 80% / 80% |
 
-- **Out-of-fold target encoding:** route and carrier priors for a training shipment are computed with its whole fold (5 folds) excluded. Leave-one-out encoding was rejected because trees decode it back into the label (train Brier 0.0, test collapse).
-- **Telemetry causality:** realized stage duration and pace appear only at END events, and rollouts read telemetry only up to the inspection timestamp.
-- **Rollout-aware training:** stage models are refit on rows built from grouped out-of-fold cascade rollouts, so they train on predicted upstream state, which is what they see at inference.
-- **Conformal intervals:** the remaining-delay interval is the summed P50 shifted by split-conformal ratios fitted on out-of-fold rollouts, scaled by each rollout's summed P10–P90 spread. Summing per-stage quantiles directly assumes perfectly correlated errors and mis-covers.
-- **Breach probability:** a blend of the standalone classifier (weight 0.15) and a Platt-scaled SLA z-score from the cascade (weight 0.85).
-- **Uncertainty reporting:** bootstrap 95% CIs over shipments. AUC is reported as null when a test slice has a single class; no fallback values are substituted.
-- **Known limits:** 50 test shipments per horizon; Horizon 4 has few training journeys with six or more stages; the Horizon 2 and 4 coverage sits below the 80% target.
+### Late-risk calibration
+
+| Predicted late risk | Forecasts | Mean predicted | Observed late |
+| :--- | ---: | ---: | ---: |
+| 0% to 10% | 920 | 4% | 4% |
+| 10% to 30% | 645 | 18% | 11% |
+| 30% to 60% | 210 | 42% | 34% |
+| 60% to 80% | 43 | 69% | 72% |
+| 80% to 100% | 62 | 92% | 98% |
+
+### Method
+
+- **Split:** training trips had arrived by the cutoff and test trips departed after it. The 40 trips on the road at the cutoff are in neither set.
+- **Leg and hub history:** past overruns are read as of the forecast time, so an outcome is invisible until it has happened.
+- **Route and vehicle priors:** out-of-fold for training trips.
+- **Hub load:** counts every truck in the feed, not only the modelled trips.
+- **Rollout-aware training:** later stages are trained on predicted upstream state, which is what they see at inference.
+- **Intervals:** split-conformal, fitted on out-of-fold rollouts.
+- **Tuning:** the weights of the central estimate were chosen on a chronological split inside the training window. The definition of "typical duration" was revised after seeing headline test results, so treat small differences between versions with care.
+
+**Known limits:** the feed covers 24 days, so there is no seasonality. Forecasts run from the last completed stage and do not use how long the current stage has already taken. Simulator effects are heuristic, not learned from interventions.
 
 ---
 
@@ -208,11 +212,12 @@ pip install -r requirements.txt
 
 ### 5.3 Data Pipeline & Model Training
 ```bash
-# Ingest raw telemetry, execute kinematic imputation, build DuckDB database
-python -m src.data.pipeline --target-journeys 250
+# Rebuild labels from the raw scans (about 10 s)
+python -m src.data.pipeline
 
 # Train Chained Stage-Cascade models, generate benchmarks, persist .joblib artifacts
-python -m src.models.evaluate
+python -m src.models.evaluate              # train and score
+python -m src.models.evaluate --backtest   # also score two earlier cutoffs (about 3 min)
 ```
 
 ### 5.4 Starting FastAPI Simulation Backend
@@ -233,7 +238,7 @@ Open `http://localhost:3000` to interact with the CascadeETA Control Plane (Next
 
 ### 5.6 Automated Test Suite
 ```bash
-# Run pytest verification suite (53 tests)
+# Run pytest verification suite (60 tests)
 python -m pytest tests/ -v
 ```
 
@@ -255,7 +260,6 @@ python -m pytest tests/ -v
 │   ├── spec.md                         # Technical System Specification & Output Contract
 │   ├── architecture.md                 # System Architecture & Layer Decomposition
 │   └── report/
-│       ├── technical_report.tex        # 3-Page Two-Column LaTeX Paper
 │       ├── technical_report.md         # Markdown Synchronization of Report
 │       └── benchmark_metrics.json      # Machine-Readable Benchmark Results
 ├── frontend/                           # Next.js 15 Presentation Control Plane
@@ -287,16 +291,18 @@ python -m pytest tests/ -v
 │   ├── data/                           # Data Pipeline & Feature Engineering
 │   │   ├── download_raw.py             # Raw Dataset Fetcher
 │   │   ├── features.py                 # 4-Tier Dynamic Feature Extractor
-│   │   ├── imputer.py                  # Kinematic Monotonicity Imputer
-│   │   ├── pipeline.py                 # Dynamic Multi-Stage Schema Pipeline
+│   │   ├── imputer.py                  # Fallback for Feeds Without Arrival Scans (Unused Here)
+│   │   ├── pipeline.py                 # Scan-Level Labels, Typical Durations, Replay Clock
 │   │   └── schema.py                   # DuckDB DDL & Safe Thread Connections
 │   └── models/                         # ML Model Architectures
-│       ├── baselines.py                # Constant-Offset & Monolithic Baselines
+│       ├── baselines.py                # Stage-Mean Heuristic & Direct LightGBM
 │       ├── cascade.py                  # Chained Stage-Cascade LightGBM Regressor
 │       ├── evaluate.py                 # Multi-Horizon Evaluation & Benchmark Runner
 │       ├── classifier.py               # Platt-Calibrated SLA Breach Classifier
 │       ├── explainer.py                # TreeSHAP Four-Bucket Attribution
-│       └── split.py                    # Chronological Out-of-Time Partitioner
+│       ├── risk.py                     # Late Probability & Risk Tiers
+│       ├── train.py                    # Shared Training Path
+│       └── split.py                    # Out-of-Time Split at One Instant
 └── tests/
     ├── conftest.py                     # Shared Fixtures
     ├── test_api.py                     # API Contract Tests

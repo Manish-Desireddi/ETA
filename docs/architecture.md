@@ -7,14 +7,14 @@
 flowchart TD
     subgraph DataLayer ["Data & Telemetry Layer"]
         RAW["Real-World Telemetry Ingestion\n(Delhivery Logistics Dataset & OSRM)"]
-        IMPUTE["Kinematic Monotonicity Imputer\n(T_1 <= T_2 <= ... <= T_K)"]
+        PLAN["Scan-Level Labels\n(departure, arrival, typical duration)"]
         POLARS["Polars Feature Store\n(Rolling 24h Queue Density, Cutoff Cliffs, Slack)"]
         DUCKDB[("DuckDB Storage\n(shipments, stages, telemetry, predictions)")]
-        RAW --> IMPUTE --> POLARS --> DUCKDB
+        RAW --> PLAN --> POLARS --> DUCKDB
     end
 
     subgraph MLLayer ["Stage-Cascade ML & XAI Engine"]
-        SPLIT["Out-of-Time 80/20 Partition\n(Ordered by Departure Timestamp)"]
+        SPLIT["Split at One Instant\n(arrived before / departed after)"]
         M1["Stage 1 Regressor\n(Quantiles 10, 50, 90)"]
         M2["Stage 2 Regressor\n(Quantiles 10, 50, 90)"]
         M3["Stage 3 Regressor\n(Quantiles 10, 50, 90)"]
@@ -54,15 +54,17 @@ flowchart TD
 - **Data Provenance:** Ingests authentic freight telemetry from the Delhivery Logistics Dataset (`ranitsarkar01/delhivery-dataset` on Hugging Face / Kaggle) combined with Open Source Routing Machine (OSRM) corridor routing and distance matrices across 198+ distinct Indian postal logistics hubs.
 - **Components:**
   - `schema.py`: DuckDB DDL and connection managers.
-  - `pipeline.py`: Authentic telemetry ingestion, route filtering, and multi-stage alternating journey extraction.
-  - `imputer.py`: Kinematic monotonicity imputer maintaining strict physical validity $T_1 \le T_2 \le \dots \le T_K$ with Bayesian route shrinkage.
-  - `features.py`: Four-tier feature engineering (21 operational features) using vectorized Polars expressions with zero out-of-time temporal leakage.
+  - `pipeline.py`: Observed departure and arrival scans per leg, typical durations from earlier trips, replay clock, hub load and leg history.
+  - `imputer.py`: Fallback for feeds without arrival scans. Not used for this dataset.
+  - `features.py`: Four-tier feature engineering (25 operational features) using vectorized Polars expressions with zero out-of-time temporal leakage.
 
 ### 2. ML & XAI Engine (`src/models/`)
 - **Isolation:** Operates on pre-engineered feature sets passed from the Data Layer. Emits predictions, quantiles, and SHAP trees.
 - **Components:**
-  - `split.py`: Strict Out-of-Time 80/20 partitioning ordered by `scheduled_departure_ts`.
-  - `baselines.py`: Naive Constant-Offset Heuristic and Flat Monolithic LightGBM Regressor.
+  - `split.py`: Out-of-time split at one instant; trips in flight at the cutoff are dropped.
+  - `baselines.py`: Stage-mean heuristic and a direct LightGBM with the same information as the cascade.
+  - `risk.py`: Late-arrival probability and risk tiers.
+  - `train.py`: Training path shared by the benchmark and API cold start.
   - `cascade.py`: Chained Stage-Cascade LightGBM Quantile Regressors ($M_{s \to s+1}$) with monotonic projection and dynamic downstream cutoff re-evaluation.
   - `classifier.py`: Platt-calibrated (sigmoid) SLA breach probability model.
   - `explainer.py`: TreeSHAP attribution generator grouping feature impacts into 4 operational buckets.
