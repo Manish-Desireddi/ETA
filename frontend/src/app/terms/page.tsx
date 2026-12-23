@@ -93,19 +93,18 @@ export default function TermsPage() {
 
         {/* Section 3: Baseline & SLA Allowance Methodology */}
         <section>
-          <h2 className="text-base font-bold text-[var(--text-primary)] mb-2">3. Scheduled Baselines &amp; Dynamic SLA Allowances</h2>
+          <h2 className="text-base font-bold text-[var(--text-primary)] mb-2">3. Typical Durations &amp; Lateness Threshold</h2>
           <div className="space-y-3 text-sm">
             <p>
-              <strong className="text-[var(--text-primary)]">Scheduled Baselines:</strong> Transit leg durations are
-              established using Open Source Routing Machine (OSRM) distance and duration routing profiles calibrated to the
-              Delhivery Logistics Telemetry Dataset (<code className="text-xs font-mono bg-[var(--surface-subtle)] px-1 py-0.5 rounded border border-[var(--border-subtle)] text-[var(--text-primary)]">ranitsarkar01/delhivery-dataset</code>)
-              at a 40 km/h baseline velocity, while intermediate facility dwell times utilize the empirical 25th percentile (P<sub>25</sub>)
-              of historical corridor operations.
+              <strong className="text-[var(--text-primary)]">Typical durations:</strong> The feed publishes no schedule. Each leg
+              and hub stop is planned at the median of its own earlier trips, as known when the trip departed. Those with fewer than five past trips fall back to the
+              Open Source Routing Machine (OSRM) driving time scaled by the median pace for that vehicle type and distance, or to the
+              median dwell for that vehicle type.
             </p>
             <p>
-              <strong className="text-[var(--text-primary)]">Dynamic Route-Variability SLA Allowances:</strong> Journey
-              SLA targets are dynamically computed as the total scheduled duration plus an empirical corridor variability buffer
-              bounded between 1.5 and 3.5 hours. An SLA breach is declared when cumulative journey arrival exceeds this contractual buffer.
+              <strong className="text-[var(--text-primary)]">Lateness threshold:</strong> The feed contains no contractual SLA. A trip
+              counts as late when it overruns its typical duration by more than 80% of historical trips did. This is a statistical
+              definition, not a contractual one.
             </p>
           </div>
         </section>

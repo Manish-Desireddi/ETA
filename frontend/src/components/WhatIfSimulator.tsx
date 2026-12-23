@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { Sliders, RotateCcw, Warehouse, Clock, Gauge, Play } from "lucide-react";
-import { formatDelayHours, formatShipmentId } from "../lib/formatters";
+import { formatDelayHours, formatShipmentId, formatFeedTime } from "../lib/formatters";
 
 export interface SimulationResult {
   shipment_id: string;
@@ -55,8 +55,6 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
   }, [shipmentId, inspectionHorizon]);
 
   const isDefault = congestionMult === 1.0 && dwellOffset === 0.0 && speedMult === 1.0;
-  const fmtTs = (ts: string) =>
-    new Date(ts).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
   const pct = (v: number) => `${(v * 100).toFixed(v >= 0.995 || v < 0.1 ? 1 : 0)}%`;
 
   const handleApply = async () => {
@@ -254,13 +252,13 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
               {formatDelayHours(simResult.simulated_p50_delay_hours).formatted}
             </span>
 
-            <span className="text-xs text-[var(--text-muted)]">Breach risk</span>
+            <span className="text-xs text-[var(--text-muted)]">Late risk</span>
             <span className="font-mono text-[var(--text-secondary)]">{pct(simResult.baseline_sla_breach_probability)}</span>
             <span className="font-mono font-bold text-[var(--text-primary)]">{pct(simResult.simulated_sla_breach_probability)}</span>
 
             <span className="text-xs text-[var(--text-muted)]">Arrival (P50)</span>
-            <span className="font-mono text-xs text-[var(--text-secondary)]">{fmtTs(simResult.baseline_p50_eta_ts)}</span>
-            <span className="font-mono text-xs font-bold text-[var(--text-primary)]">{fmtTs(simResult.simulated_p50_eta_ts)}</span>
+            <span className="font-mono text-xs text-[var(--text-secondary)]">{formatFeedTime(simResult.baseline_p50_eta_ts)}</span>
+            <span className="font-mono text-xs font-bold text-[var(--text-primary)]">{formatFeedTime(simResult.simulated_p50_eta_ts)}</span>
           </div>
 
           <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--border-subtle)] text-xs font-mono">
@@ -277,7 +275,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
               }`}
             >
               {simResult.delta_breach_probability > 0 ? "+" : ""}
-              {(simResult.delta_breach_probability * 100).toFixed(1)} pts breach risk
+              {(simResult.delta_breach_probability * 100).toFixed(1)} pts late risk
             </span>
           </div>
           <p className="text-xs text-[var(--text-muted)]">

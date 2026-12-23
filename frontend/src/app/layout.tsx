@@ -23,7 +23,7 @@ export const metadata: Metadata = {
     "TreeSHAP",
     "supply chain machine learning",
     "Delhivery telemetry",
-    "kinematic imputation",
+    "hub dwell time",
     "CascadeETA",
   ],
   authors: [{ name: "Manish Kumar Desireddi" }],
@@ -58,7 +58,7 @@ const jsonLd = {
   "applicationCategory": "BusinessApplication",
   "operatingSystem": "Web, Cloud",
   "description":
-    "Multi-stage logistics ETA prediction system modeling non-linear delay propagation, non-crossing quantile cones (P10/P50/P90), and calibrated SLA breach probabilities. Engineered by Manish Kumar Desireddi.",
+    "Multi-stage logistics ETA prediction system modeling non-linear delay propagation, non-crossing quantile cones (P10/P50/P90), and calibrated late-arrival probabilities. Engineered by Manish Kumar Desireddi.",
   "offers": {
     "@type": "Offer",
     "price": "0",

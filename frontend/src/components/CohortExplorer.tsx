@@ -5,7 +5,6 @@ import {
   Search,
   Truck,
   Clock,
-  ArrowRight,
   ShieldAlert,
   AlertTriangle,
   CheckCircle2,
@@ -14,9 +13,8 @@ import {
 import {
   formatDelayHours,
   formatShipmentId,
-  formatNodeName,
-  formatNodeCity,
-  formatCorridorName,
+  formatHubTitle,
+  formatRoute,
   formatCarrier,
 } from "../lib/formatters";
 
@@ -26,14 +24,16 @@ export interface ShipmentSummary {
   route_id: string;
   origin_node: string;
   destination_node: string;
+  origin_name: string;
+  destination_name: string;
   status: string;
   scheduled_departure_ts: string;
   scheduled_arrival_ts: string;
   total_scheduled_duration_hours: number;
-  total_actual_duration_hours: number;
+  total_actual_duration_hours: number | null;
   total_delay_hours: number;
   sla_target_hours: number;
-  sla_breached: boolean;
+  sla_breached: boolean | null;
   risk_tier: "NO RISK" | "LOW" | "ELEVATED" | "CRITICAL";
   current_stage_sequence: number;
   total_stages?: number;
@@ -62,7 +62,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
   isLoading,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [statusFilter, setStatusFilter] = useState<string>("IN_TRANSIT");
   const [riskFilter, setRiskFilter] = useState<string>("ALL");
   const [carrierFilter, setCarrierFilter] = useState<string>("ALL");
   const [sortKey, setSortKey] = useState<"RISK" | "DELAY" | "ETA">("RISK");
@@ -85,8 +85,8 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
       s.carrier_id.toLowerCase().includes(q) ||
       s.origin_node.toLowerCase().includes(q) ||
       s.destination_node.toLowerCase().includes(q) ||
-      formatNodeCity(s.origin_node).toLowerCase().includes(q) ||
-      formatNodeCity(s.destination_node).toLowerCase().includes(q);
+      formatHubTitle(s.origin_name).toLowerCase().includes(q) ||
+      formatHubTitle(s.destination_name).toLowerCase().includes(q);
     return (
       matchesSearch &&
       (statusFilter === "ALL" || s.status === statusFilter) &&
@@ -138,7 +138,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
           <Search className="absolute left-3 top-2.5 w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
           <input
             type="text"
-            placeholder="Search Trip ID, Corridor, Node..."
+            placeholder="Search trip ID or hub"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             aria-label="Search shipment cohorts"
@@ -147,7 +147,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
         </div>
 
         {/* Risk tier chips: counts double as a fleet summary */}
-        <div className="flex flex-wrap gap-1.5 mb-2.5" role="group" aria-label="Filter by SLA risk tier">
+        <div className="flex flex-wrap gap-1.5 mb-2.5" role="group" aria-label="Filter by late-arrival risk">
           <button
             type="button"
             onClick={() => setRiskFilter("ALL")}
@@ -198,7 +198,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
             aria-label="Filter by carrier"
             className="min-w-0 w-full min-h-8 py-1 px-1.5 text-xs bg-[var(--surface-base)] border border-[var(--border-default)] rounded-md text-[var(--text-secondary)] focus:outline-none focus-visible:border-[var(--border-focus)] cursor-pointer"
           >
-            <option value="ALL">Any carrier</option>
+            <option value="ALL">Any vehicle</option>
             {carriers.map((c) => (
               <option key={c} value={c}>
                 {formatCarrier(c)}
@@ -251,7 +251,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
                 key={s.shipment_id}
                 onClick={() => onSelectShipment(s.shipment_id)}
                 aria-pressed={isSelected}
-                aria-label={`Shipment ${s.shipment_id}, corridor ${s.route_id}, carrier ${s.carrier_id}, risk ${s.risk_tier}, delay ${s.total_delay_hours} hours`}
+                aria-label={`Shipment ${s.shipment_id}, ${formatRoute(s.origin_name, s.destination_name)}, vehicle ${s.carrier_id}, risk ${s.risk_tier}, delay ${s.total_delay_hours} hours`}
                 style={{ borderLeftColor: tier.color }}
                 className={`w-full text-left py-3 pl-3.5 pr-3 rounded-lg border border-l-[5px] transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)] ${
                   isSelected
@@ -280,20 +280,19 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
 
                 <div
                   className="text-sm font-semibold text-[var(--text-primary)] leading-tight flex items-center gap-1.5 mb-1"
-                  title={`${formatNodeName(s.origin_node)} → ${formatNodeName(s.destination_node)}`}
+                  title={`${formatHubTitle(s.origin_name)} → ${formatHubTitle(s.destination_name)}`}
                 >
-                  <span className="truncate">{formatNodeCity(s.origin_node)}</span>
-                  <ArrowRight className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                  <span className="truncate">{formatNodeCity(s.destination_node)}</span>
+                  <span className="truncate">{formatRoute(s.origin_name, s.destination_name)}</span>
                 </div>
                 <div className="text-xs text-[var(--text-muted)] mb-2" title={s.route_id}>
-                  {formatCarrier(s.carrier_id)} · {formatCorridorName(s.route_id)}
+                  {formatCarrier(s.carrier_id)} ·{" "}
+                  {s.status === "COMPLETED" ? "Arrived" : `Stage ${s.current_stage_sequence} of ${s.total_stages ?? "?"} done`}
                 </div>
 
                 <div className="flex items-center justify-between text-xs pt-1.5 border-t border-[var(--border-subtle)]">
                   <div className="flex items-center gap-1 text-[var(--text-muted)]">
                     <Clock className="w-3 h-3" aria-hidden="true" />
-                    <span>Sched {s.total_scheduled_duration_hours.toFixed(1)}h</span>
+                    <span>Typical {s.total_scheduled_duration_hours.toFixed(1)}h</span>
                   </div>
                   <div className={`font-mono font-semibold text-xs ${delayFmt.colorClass}`}>
                     {delayFmt.statusText}

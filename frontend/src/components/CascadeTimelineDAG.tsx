@@ -15,14 +15,26 @@ import {
 import {
   formatDelayHours,
   formatShipmentId,
-  formatNodeName,
-  formatNodeCity,
+  formatHubTitle,
+  formatHubCity,
+  formatRoute,
+  formatFeedTime,
   formatCarrier,
 } from "../lib/formatters";
 
-const probColor = (p: number) =>
-  p > 0.5 ? "var(--risk-critical)" : p > 0.25 ? "var(--risk-elevated)" : "var(--risk-low)";
-const probWord = (p: number) => (p > 0.5 ? "Critical" : p > 0.25 ? "Elevated" : "Low");
+const TIER_COLOR: Record<string, string> = {
+  CRITICAL: "var(--risk-critical)",
+  ELEVATED: "var(--risk-elevated)",
+  LOW: "var(--risk-low)",
+  "NO RISK": "var(--risk-none)",
+};
+
+const TIER_WORD: Record<string, string> = {
+  CRITICAL: "Critical",
+  ELEVATED: "Elevated",
+  LOW: "Low",
+  "NO RISK": "On time",
+};
 
 export interface StageDetail {
   stage_id: string;
@@ -31,6 +43,8 @@ export interface StageDetail {
   stage_type: "TRANSIT" | "DWELL";
   from_node: string;
   to_node: string;
+  from_name: string;
+  to_name: string;
   scheduled_start_ts: string;
   scheduled_end_ts: string;
   actual_start_ts: string;
@@ -55,12 +69,14 @@ export interface StageCascadeData {
     route_id: string;
     origin_node: string;
     destination_node: string;
+    origin_name: string;
+    destination_name: string;
     status: string;
     total_scheduled_duration_hours: number;
-    total_actual_duration_hours: number;
+    total_actual_duration_hours: number | null;
     total_delay_hours: number;
     sla_target_hours: number;
-    sla_breached: boolean;
+    sla_breached: boolean | null;
     risk_tier: string;
     current_stage_sequence: number;
   };
@@ -118,20 +134,15 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
   const { shipment, stages, p10_eta_ts, p50_eta_ts, p90_eta_ts, p50_total_delay_hours, sla_breach_probability } =
     activeData;
 
-  const formatTimestamp = (ts: string) => {
-    try {
-      const dt = new Date(ts);
-      return dt.toLocaleString("en-US", {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      });
-    } catch {
-      return ts.slice(11, 16);
-    }
-  };
+  // A truck on the road can only be forecast from stages it has finished.
+  const lastHorizon =
+    shipment.status === "IN_TRANSIT"
+      ? Math.min(shipment.current_stage_sequence, stages.length - 1)
+      : stages.length - 1;
+  const horizons = stages.map((s) => s.stage_sequence).filter((seq) => seq <= Math.max(1, lastHorizon));
+  const riskColor = TIER_COLOR[activeData.risk_tier] ?? TIER_COLOR.LOW;
+  const riskWord = TIER_WORD[activeData.risk_tier] ?? TIER_WORD.LOW;
+  const latenessAllowance = shipment.sla_target_hours - shipment.total_scheduled_duration_hours;
 
   return (
     <section
@@ -150,11 +161,9 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
         <div>
           <h2
             className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2 flex-wrap"
-            title={`${formatNodeName(shipment.origin_node)} → ${formatNodeName(shipment.destination_node)}`}
+            title={`${formatHubTitle(shipment.origin_name)} → ${formatHubTitle(shipment.destination_name)}`}
           >
-            {formatNodeCity(shipment.origin_node)}
-            <ArrowRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-            {formatNodeCity(shipment.destination_node)}
+            {formatRoute(shipment.origin_name, shipment.destination_name)}
           </h2>
           <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] mt-0.5">
             <span className="font-mono font-semibold text-[var(--text-secondary)]" title={shipment.shipment_id}>
@@ -175,41 +184,47 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
 
         <div className="grid grid-cols-5 gap-2">
           <div className="col-span-3 px-3 py-2 bg-[var(--surface-base)] border border-[var(--border-default)] rounded-lg">
-            <div className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-semibold">SLA breach risk</div>
+            <div
+              className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-semibold"
+              title="Chance of arriving later than 80% of past trips would, relative to the typical duration. The feed has no contractual SLA."
+            >
+              Late-arrival risk
+            </div>
             <div className="flex items-baseline gap-2">
-              <span className="text-3xl font-bold font-mono leading-none" style={{ color: probColor(sla_breach_probability) }}>
+              <span className="text-3xl font-bold font-mono leading-none" style={{ color: riskColor }}>
                 {(sla_breach_probability * 100).toFixed(sla_breach_probability >= 0.995 || sla_breach_probability < 0.1 ? 1 : 0)}%
               </span>
-              <span className="text-xs font-semibold" style={{ color: probColor(sla_breach_probability) }}>
-                {probWord(sla_breach_probability)}
+              <span className="text-xs font-semibold" style={{ color: riskColor }}>
+                {riskWord}
               </span>
             </div>
             <div
               className="relative h-2 mt-2 rounded-full bg-[var(--surface-subtle)] overflow-hidden"
               role="meter"
-              aria-label="SLA breach probability"
+              aria-label="Late-arrival probability"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(sla_breach_probability * 100)}
             >
               <div
                 className="h-full rounded-full transition-all duration-300"
-                style={{ width: `${Math.max(2, sla_breach_probability * 100)}%`, background: probColor(sla_breach_probability) }}
+                style={{ width: `${Math.max(2, sla_breach_probability * 100)}%`, background: riskColor }}
               />
-              <span className="absolute top-0 bottom-0 left-1/4 w-px bg-[var(--border-focus)] opacity-50" aria-hidden="true" />
-              <span className="absolute top-0 bottom-0 left-1/2 w-px bg-[var(--border-focus)] opacity-50" aria-hidden="true" />
+              <span className="absolute top-0 bottom-0 left-[30%] w-px bg-[var(--border-focus)] opacity-50" aria-hidden="true" />
+              <span className="absolute top-0 bottom-0 left-[60%] w-px bg-[var(--border-focus)] opacity-50" aria-hidden="true" />
             </div>
+            <div className="text-xs text-[var(--text-muted)] mt-1.5">Late means over {latenessAllowance.toFixed(1)}h behind typical</div>
           </div>
 
           <div className="col-span-2 px-3 py-2 bg-[var(--surface-base)] border border-[var(--border-default)] rounded-lg">
             <div className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-semibold">Projected arrival</div>
-            <div className="text-sm font-mono font-bold text-[var(--text-primary)]">{formatTimestamp(p50_eta_ts)}</div>
+            <div className="text-sm font-mono font-bold text-[var(--text-primary)]">{formatFeedTime(p50_eta_ts)}</div>
             {(() => {
               const p50Fmt = formatDelayHours(p50_total_delay_hours);
               return <div className={`text-sm font-mono font-semibold ${p50Fmt.colorClass}`}>{p50Fmt.statusText}</div>;
             })()}
             <div className="text-xs text-[var(--text-muted)] font-mono" title="80% prediction interval (P10 to P90)">
-              {formatTimestamp(p10_eta_ts)} – {formatTimestamp(p90_eta_ts)}
+              {formatFeedTime(p10_eta_ts)} – {formatFeedTime(p90_eta_ts)}
             </div>
           </div>
         </div>
@@ -226,13 +241,13 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
               aria-label="Select inspection horizon"
               className="flex flex-wrap items-center gap-1 bg-[var(--surface-base)] p-1 rounded-lg border border-[var(--border-default)] max-w-full"
             >
-              {(activeData.stages.length > 1 ? activeData.stages.slice(0, -1).map((s) => s.stage_sequence) : [1]).map((h) => {
-                const isActive = inspectionHorizon === h;
+              {horizons.map((h) => {
+                const isActive = activeData.inspection_stage === h;
                 return (
                   <button
                     type="button"
                     key={h}
-                    onClick={() => onHorizonChange(Math.min(h, activeData.stages.length - 1))}
+                    onClick={() => onHorizonChange(h)}
                     role="radio"
                     aria-checked={isActive}
                     aria-label={`Forecast as of end of stage ${h}`}
@@ -249,7 +264,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
             </div>
           </div>
           <p className="text-xs text-[var(--text-muted)]">
-            Stages up to {inspectionHorizon} are treated as observed; stages after it are predicted. Inspecting stage {selectedStageSeq}.
+            Stages up to {activeData.inspection_stage} are treated as observed; stages after it are predicted. Inspecting stage {selectedStageSeq}.
           </p>
         </div>
       </div>
@@ -397,20 +412,20 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                         className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-1.5 mt-0.5"
                         title={
                           stage.stage_type === "DWELL" || stage.from_node === stage.to_node
-                            ? formatNodeName(stage.from_node)
-                            : `${formatNodeName(stage.from_node)} → ${formatNodeName(stage.to_node)}`
+                            ? formatHubTitle(stage.from_name)
+                            : `${formatHubTitle(stage.from_name)} → ${formatHubTitle(stage.to_name)}`
                         }
                       >
                         {stage.stage_type === "DWELL" || stage.from_node === stage.to_node ? (
                           <>
                             <Building2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            <span>Sort &amp; clearance at {formatNodeCity(stage.from_node)}</span>
+                            <span>At {formatHubCity(stage.from_name)} hub</span>
                           </>
                         ) : (
                           <>
-                            <span>{formatNodeCity(stage.from_node)}</span>
+                            <span>{formatHubCity(stage.from_name, stage.to_name)}</span>
                             <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            <span>{formatNodeCity(stage.to_node)}</span>
+                            <span>{formatHubCity(stage.to_name, stage.from_name)}</span>
                           </>
                         )}
                       </div>
@@ -439,7 +454,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                 {/* Stage Metrics Grid */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono pt-2 border-t border-[var(--border-subtle)]">
                   <div>
-                    <span className="text-[var(--text-muted)] block text-xs uppercase">Scheduled</span>
+                    <span className="text-[var(--text-muted)] block text-xs uppercase" title="Median duration of this leg or hub; legs with little history use distance and vehicle type">Typical</span>
                     <span className="text-[var(--text-secondary)]">{stage.scheduled_duration_hours.toFixed(1)}h</span>
                   </div>
                   <div>
@@ -451,14 +466,14 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                     </span>
                   </div>
                   <div>
-                    <span className="text-[var(--text-muted)] block text-xs uppercase">Vs. schedule</span>
+                    <span className="text-[var(--text-muted)] block text-xs uppercase">Vs. typical</span>
                     <span className={`font-semibold ${residualFormatted.colorClass}`}>
                       {residualFormatted.formatted}
                     </span>
                   </div>
                   <div>
                     <span className="text-[var(--text-muted)] block text-xs uppercase">
-                      {accumulatedFormatted.isAhead ? "Ahead of Schedule" : "Total Delay"}
+                      {accumulatedFormatted.isAhead ? "Ahead so far" : "Total delay"}
                     </span>
                     <span className={`font-bold ${accumulatedFormatted.colorClass}`}>
                       {accumulatedFormatted.formatted}

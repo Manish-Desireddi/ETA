@@ -4,7 +4,7 @@ import { ArrowLeft, Shield, Database, Activity, GitBranch } from "lucide-react";
 
 export const metadata = {
   title: "Telemetry Provenance & Data Governance | CascadeETA",
-  description: "Data provenance, kinematic imputation methodology, and telemetry governance for the CascadeETA multi-stage shipment delay propagation system.",
+  description: "Data provenance, scan reconstruction, and telemetry governance for the CascadeETA multi-stage shipment delay propagation system.",
 };
 
 export default function PrivacyPage() {
@@ -46,78 +46,25 @@ export default function PrivacyPage() {
           </p>
         </section>
 
-        {/* Section 2: Kinematic Monotonicity Constraint */}
+        {/* Section 2: Scan reconstruction */}
         <section>
           <h2 className="text-base font-bold text-[var(--text-primary)] mb-2 flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[var(--text-muted)]" /> 2. Kinematic Monotonicity Imputation
+            <Activity className="w-4 h-4 text-[var(--text-muted)]" /> 2. Observed Departures and Arrivals
           </h2>
-          <p className="mb-3">
-            In physical logistics, transponder connectivity outages or skipped scan gates can cause missing intermediate
-            records. Rather than injecting synthetic distributions or discarding valid trips, CascadeETA enforces the
-            physical principle of temporal monotonicity:
-          </p>
-
-          <div className="p-4 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-default)] font-mono text-xs text-[var(--text-primary)] space-y-2">
-            <div className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider">
-              Chronological Monotonicity Constraint
-            </div>
-            <div className="text-sm font-semibold tracking-wide">
-              T<sub>1</sub> &le; T<sub>2</sub> &le; &hellip; &le; T<sub>K</sub>
-            </div>
-            <p className="text-xs text-[var(--text-secondary)] font-sans">
-              where T<sub>k</sub> denotes the recorded physical scan timestamp at stage sequence k for an alternating
-              transit and dwell journey.
-            </p>
-          </div>
-        </section>
-
-        {/* Section 3: Proportional Kinematic Interpolation Formula */}
-        <section>
-          <h2 className="text-base font-bold text-[var(--text-primary)] mb-2 flex items-center gap-2">
-            <GitBranch className="w-4 h-4 text-[var(--text-muted)]" /> 3. Proportional Kinematic Interpolation Formula
-          </h2>
-          <p className="mb-3">
-            When an intermediate hub arrival timestamp is absent between verified upstream and downstream departures,
-            the missing transition is imputed using historical corridor duration proportions:
-          </p>
-
-          <div className="p-4 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-default)] font-mono text-xs text-[var(--text-primary)] space-y-3">
-            <div className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider">
-              Interpolation Equation
-            </div>
-            <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)] overflow-x-auto py-1">
-              Imputed Arrival = T<sub>dep, k-1</sub> + (T<sub>dep, k</sub> &minus; T<sub>dep, k-1</sub>) &times; [ &mu;<sub>transit</sub> / (&mu;<sub>transit</sub> + &mu;<sub>dwell</sub>) ]
-            </div>
-            <div className="text-xs text-[var(--text-secondary)] font-sans space-y-1.5 pt-2 border-t border-[var(--border-subtle)]">
-              <div>
-                <strong className="text-[var(--text-primary)] font-mono">T<sub>dep, k-1</sub></strong>: Known upstream departure timestamp from stage k&minus;1.
-              </div>
-              <div>
-                <strong className="text-[var(--text-primary)] font-mono">T<sub>dep, k</sub></strong>: Subsequent verified hub departure timestamp from stage k.
-              </div>
-              <div>
-                <strong className="text-[var(--text-primary)] font-mono">&mu;<sub>transit</sub></strong>: Empirical median transit duration observed for the specific corridor segment.
-              </div>
-              <div>
-                <strong className="text-[var(--text-primary)] font-mono">&mu;<sub>dwell</sub></strong>: Empirical median dwell and sorting duration observed at the destination facility.
-              </div>
-            </div>
-          </div>
-
-          <p className="mt-3">
-            Every reconstructed segment is flagged with <code className="text-xs font-mono bg-[var(--surface-subtle)] px-1.5 py-0.5 rounded border border-[var(--border-subtle)] text-[var(--text-primary)]">is_imputed_flag = true</code> in DuckDB
-            and visually designated with an amber indicator across the DAG timeline to ensure full algorithmic transparency.
-          </p>
-        </section>
-
-        {/* Section 4: Data Governance & Isolation */}
-        <section>
-          <h2 className="text-base font-bold text-[var(--text-primary)] mb-2">4. Data Governance &amp; Model Isolation</h2>
           <p>
-            Historical training cohorts and real-time operational feeds are partitioned strictly Out-of-Time (the first
-            80% chronological shipments for model training, the final 20% for validation and active inference). No
-            future target leakage is permitted across corridor priors, Little&apos;s Law queue estimators, or TreeSHAP
-            explainers.
+            Every leg in the feed carries scans that fix both ends of the movement: the earliest cutoff scan is the
+            departure, and any cutoff scan plus its remaining transit time gives the arrival. All rows of a leg agree on that
+            arrival to within one minute. Transit time and hub dwell are therefore measured, and no timestamp shown in the
+            workspace is estimated for a completed stage. Trips with a broken chain of legs are excluded rather than filled in.
+          </p>
+        </section>
+
+        {/* Section 3: Data Governance & Isolation */}
+        <section>
+          <h2 className="text-base font-bold text-[var(--text-primary)] mb-2">3. Data Governance &amp; Model Isolation</h2>
+          <p>
+            Models are trained on trips that had arrived by a fixed cutoff and scored on trips that departed after it. For trucks
+            still on the road at the replay time, the workspace never shows or uses scans from after that time.
           </p>
         </section>
 

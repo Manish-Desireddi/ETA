@@ -8,7 +8,7 @@ import type { ShapBreakdown } from "../components/ShapWaterfallPanel";
 import type { SimulationResult } from "../components/WhatIfSimulator";
 import { StateBanner, UIStateType } from "../components/StateBanner";
 import { apiFetch, ApiError } from "../lib/api";
-import { formatCorridorName, formatShipmentId } from "../lib/formatters";
+import { formatFeedDate, formatFeedTime, formatRoute, formatShipmentId } from "../lib/formatters";
 import { trackEvent } from "../lib/telemetry";
 import {
   Waypoints,
@@ -59,6 +59,7 @@ interface HealthTelemetry {
   in_transit_count: number;
   completed_count: number;
   brier_score: number;
+  replay_ts: string;
   model_horizon_mae: Record<string, number>;
 }
 
@@ -293,18 +294,6 @@ export default function DashboardPage() {
       if (data?.stages && data.stages.length > 0) {
         setSelectedStageSeq((prev) => Math.min(prev, data.stages.length));
       }
-      if (data?.risk_tier && data?.shipment?.shipment_id) {
-        const validTier = (["NO RISK", "LOW", "ELEVATED", "CRITICAL"].includes(data.risk_tier)
-          ? data.risk_tier
-          : "LOW") as "NO RISK" | "LOW" | "ELEVATED" | "CRITICAL";
-        setShipments((prev) =>
-          prev.map((s) =>
-            s.shipment_id === data.shipment.shipment_id
-              ? { ...s, risk_tier: validTier }
-              : s
-          )
-        );
-      }
     } catch (err: any) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
@@ -509,10 +498,10 @@ export default function DashboardPage() {
             </span>
           </div>
 
-          <div className="hidden xl:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3" title="Platt-calibrated SLA breach classifier (lower Brier is better)">
+          <div className="hidden xl:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3" title="Calibration error of the late-arrival probability; lower is better">
             <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-primary)]" aria-hidden="true" />
             <span>
-              SLA model:{" "}
+              Late-risk model:{" "}
               <strong className="text-[var(--text-primary)]">
                 {healthData ? `Brier ${healthData.brier_score.toFixed(3)}` : "Disconnected"}
               </strong>
@@ -556,10 +545,8 @@ export default function DashboardPage() {
         <span className="hidden sm:inline text-[var(--text-secondary)]">Corridors</span>
         <span className="hidden sm:inline">/</span>
         <span className="hidden sm:inline text-[var(--text-primary)] font-semibold">
-          {cascadeData?.shipment?.route_id
-            ? formatCorridorName(cascadeData.shipment.route_id)
-            : selectedShipment?.route_id
-            ? formatCorridorName(selectedShipment.route_id)
+          {selectedShipment
+            ? formatRoute(selectedShipment.origin_name, selectedShipment.destination_name)
             : "Corridor Transit"}
         </span>
         <span className="hidden sm:inline">/</span>
@@ -568,6 +555,14 @@ export default function DashboardPage() {
         </span>
         <span>/</span>
         <span className="text-[var(--text-secondary)] font-semibold">Stage {selectedStageSeq}</span>
+        {healthData?.replay_ts && (
+          <span
+            className="ml-auto pl-3 text-[var(--text-secondary)]"
+            title="Historical feed frozen at this instant. Nothing after it is shown for trucks still on the road."
+          >
+            Replay: {formatFeedDate(healthData.replay_ts)}, {formatFeedTime(healthData.replay_ts).split(", ").pop()}
+          </span>
+        )}
       </div>
 
       {/* Operational State Banner */}
@@ -751,7 +746,7 @@ export default function DashboardPage() {
                 </span>
               </div>
               <div className="flex items-center justify-between p-2 rounded bg-[var(--surface-subtle)]">
-                <span className="text-[var(--text-muted)]">Platt-Calibrated SLA Classifier</span>
+                <span className="text-[var(--text-muted)]">Late-risk model</span>
                 <span className="text-[var(--text-primary)] font-semibold">
                   {healthData ? `Brier ${healthData.brier_score.toFixed(3)}` : "Disconnected"}
                 </span>
