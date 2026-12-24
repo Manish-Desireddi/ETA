@@ -262,7 +262,7 @@ def test_waiting_only_moves_the_arrival_later():
             assert planned + f.p10 > elapsed
             assert 0.0 <= f.probability_above(1.0) <= 1.0
             if previous is not None:
-                assert f.median >= previous.median and f.p10 >= previous.p10 - 1e-9
+                assert f.median >= previous.median
                 assert f.probability_above(1.0) >= previous.probability_above(1.0) - 1e-9
             previous = f
         checked += 1

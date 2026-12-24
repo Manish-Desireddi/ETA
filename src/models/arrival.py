@@ -21,6 +21,8 @@ N_FOLDS = 5
 MIN_SCALE_HOURS = 0.5
 # Conditioning on a very long wait leaves few historical errors; keep enough to read a tail from.
 MIN_TAIL_ERRORS = 20
+# The live margin is phased in over this long, so the range does not jump right after a scan.
+MARGIN_RAMP_HOURS = 1.0
 HEADS = {"median": ("l1", None), "p10": ("quantile", 0.10), "p90": ("quantile", 0.90)}
 
 
@@ -68,6 +70,8 @@ class TripArrivalModel:
         self.heads: Dict[str, lgb.LGBMRegressor] = {}
         # Sorted out-of-fold errors in units of the predicted P10-P90 width.
         self.errors: np.ndarray = np.empty(0)
+        # Extra (low, high) width, in the same units, while a stage is running.
+        self.live_margin: Tuple[float, float] = (0.0, 0.0)
 
     @staticmethod
     def downstream_context(extractor, stages: Sequence[dict], horizon: int) -> List[float]:
@@ -99,8 +103,41 @@ class TripArrivalModel:
         for fit_idx, out_idx in GroupKFold(n_splits=N_FOLDS).split(X, groups=rows["shipment_id"].to_numpy()):
             for head, pred in held_out.items():
                 pred[out_idx] = _new_regressor(head).fit(X[fit_idx], y[fit_idx]).predict(X[out_idx])
-        self.errors = np.sort((y - held_out["median"]) / _scale(held_out["p10"], held_out["p90"]))
+        scale = _scale(held_out["p10"], held_out["p90"])
+        self.errors = np.sort((y - held_out["median"]) / scale)
+        self.live_margin = self._fit_live_margin(
+            y, held_out["median"], scale,
+            rows["target_actual_duration"].to_numpy(), rows["planned_stage_hours"].to_numpy(),
+        )
         self.heads = {head: _new_regressor(head).fit(X, y) for head in HEADS}
+
+    def _surviving_errors(self, overrun: np.ndarray, center: np.ndarray, scale: np.ndarray) -> np.ndarray:
+        """Index of the first error a stage that is already `overrun` hours past typical still allows."""
+        first = np.searchsorted(self.errors, (overrun - center) / scale)
+        return np.minimum(first, len(self.errors) - MIN_TAIL_ERRORS)
+
+    def _error_quantile(self, first: np.ndarray, q: float) -> np.ndarray:
+        n = len(self.errors)
+        return self.errors[np.minimum(first + (q * (n - first)).astype(int), n - 1)]
+
+    def _fit_live_margin(
+        self, y: np.ndarray, center: np.ndarray, scale: np.ndarray, actual: np.ndarray, planned: np.ndarray
+    ) -> Tuple[float, float]:
+        """
+        Ruling errors out by the running stage's overrun assumes later stages run to plan, but they
+        often win time back, so arrivals land below the range too often. Measured on held-out trips
+        looked at once an hour, the way the live board sees them.
+        """
+        hours = np.maximum(0, np.ceil(actual) - 1).astype(int)
+        i = np.repeat(np.arange(len(y)), hours)
+        if len(i) == 0:
+            return 0.0, 0.0
+        elapsed = np.concatenate([np.arange(1, n + 1) for n in hours])
+        error = (y[i] - center[i]) / scale[i]
+        first = self._surviving_errors(elapsed - planned[i], center[i], scale[i])
+        low = np.quantile(self._error_quantile(first, 0.1) - error, 0.9)
+        high = np.quantile(error - self._error_quantile(first, 0.9), 0.9)
+        return max(0.0, float(low)), max(0.0, float(high))
 
     def predict(
         self, extractor, features: Dict[str, float], stages: Sequence[dict], horizon: int
@@ -119,20 +156,22 @@ class TripArrivalModel:
         wait has ruled out are dropped, so the ETA moves later as a stage overruns instead of
         falling behind the clock.
         """
-        n, first = len(self.errors), 0
+        first = 0
         if elapsed_hours > 0.0:
             overrun = elapsed_hours - float(remaining[0]["scheduled_duration_hours"])
-            first = min(int(np.searchsorted(self.errors, (overrun - center) / scale)), n - MIN_TAIL_ERRORS)
-        quantile = lambda q: float(self.errors[min(first + int(q * (n - first)), n - 1)])  # noqa: E731
+            first = int(self._surviving_errors(np.array(overrun), center, scale))
+        quantile = lambda q: float(self._error_quantile(np.array(first), q))  # noqa: E731
+        ramp = min(1.0, elapsed_hours / MARGIN_RAMP_HOURS)
+        low, high = (ramp * margin for margin in self.live_margin)
 
-        shift = max(0.0, quantile(0.5) - float(self.errors[n // 2])) * scale
+        shift = max(0.0, quantile(0.5) - float(self.errors[len(self.errors) // 2])) * scale
         # Even if every remaining stage ran at its minimum the truck cannot arrive before this.
         earliest = sum(stage_floors(remaining, elapsed_hours))
         median = max(center + shift, earliest)
         return ArrivalForecast(
             median=median,
-            p10=max(earliest, min(median, center + quantile(0.1) * scale)),
-            p90=max(median, center + quantile(0.9) * scale),
+            p10=max(earliest, min(median, center + (quantile(0.1) - low) * scale)),
+            p90=max(median, center + (quantile(0.9) + high) * scale),
             elapsed_shift=shift, center=center, scale=scale, errors=self.errors, first_error=first,
         )
 
