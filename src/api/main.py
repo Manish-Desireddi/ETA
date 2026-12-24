@@ -11,10 +11,13 @@ for _pool in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLARS_MAX_THREADS"):
     os.environ.setdefault(_pool, "1")
 
 from typing import List, Optional, Dict, Any
-from fastapi import FastAPI, HTTPException, Query, status
+import logging
+from fastapi import FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from src.api.access import ApiGuardMiddleware
 from src.api.schemas import (
     ShipmentSummary,
     StageCascadeResponse,
@@ -25,13 +28,18 @@ from src.api.schemas import (
 from src.api.service import CascadeETAMLService
 from src.config import settings
 
+logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logger = logging.getLogger("cascade_eta")
+logger.setLevel(settings.log_level)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Eagerly initialize models on server startup
-    print("Pre-loading CascadeETA ML Service models into memory...")
     CascadeETAMLService.get_instance()
-    print("CascadeETA ML Service warm and ready for traffic.")
+    if not settings.api_key:
+        logger.warning("API_KEY is not set: the API is open to anyone and protected by rate limits only")
+    logger.info("service ready")
     yield
 
 
@@ -40,6 +48,14 @@ app = FastAPI(
     description="Chained Stage-Cascade LightGBM Quantile & TreeSHAP Simulation Backend",
     version="1.0.0",
     lifespan=lifespan
+)
+
+# Added before CORS so that CORS wraps it and browsers can read the 401 and 429 bodies.
+app.add_middleware(
+    ApiGuardMiddleware,
+    api_key=settings.api_key,
+    per_minute=settings.rate_limit_per_minute,
+    simulate_per_minute=settings.simulate_limit_per_minute,
 )
 
 # CORS configuration to allow local Next.js frontend
@@ -66,9 +82,16 @@ async def add_security_headers(request, call_next):
 
 @app.get("/health", tags=["System"])
 @app.get("/api/health", tags=["System"])
-def health_check() -> Dict[str, Any]:
-    service = CascadeETAMLService.get_instance()
-    return service.get_health_telemetry()
+def health_check(response: Response) -> Dict[str, Any]:
+    health = CascadeETAMLService.get_instance().get_health_telemetry()
+    if health["status"] != "ONLINE":
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return health
+
+
+@app.get("/metrics", tags=["System"], summary="Prometheus metrics")
+def metrics() -> Response:
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get(
@@ -112,7 +135,7 @@ def get_shipment_cascade(
     "/api/shipments/{shipment_id}/simulate",
     response_model=CounterfactualSimulationResponse,
     tags=["Counterfactual Simulator"],
-    summary="Simulate downstream perturbations (congestion, customs dwell, speed) with instant cascade re-projection"
+    summary="Simulate downstream perturbations (hub congestion, hub dwell, speed) with instant cascade re-projection"
 )
 def simulate_counterfactual(
     shipment_id: str,
@@ -122,8 +145,8 @@ def simulate_counterfactual(
     service = CascadeETAMLService.get_instance()
     sim_result = service.simulate_counterfactual(
         shipment_id=shipment_id,
-        congestion_mult=payload.downstream_port_congestion_multiplier,
-        dwell_offset_hrs=payload.customs_dwell_offset_hours,
+        congestion_mult=payload.hub_congestion_multiplier,
+        dwell_offset_hrs=payload.hub_dwell_offset_hours,
         speed_mult=payload.transit_speed_multiplier,
         inspection_stage=inspection_stage,
         target_stage_seq=payload.target_stage_seq

@@ -38,8 +38,9 @@ export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T
   const isJson = contentType.includes("application/json");
 
   if (!res.ok || !isJson) {
-    // A sleeping free-tier host answers 429 or an HTML page at its edge; the API itself never does.
-    if (contentType.includes("text/html") || [429, 502, 503, 504].includes(res.status)) {
+    // A sleeping host answers with HTML or plain text at its edge. The API always answers in JSON,
+    // so its own 429 and 503 fall through and show their message.
+    if (!isJson && (contentType.includes("text/html") || [429, 502, 503, 504].includes(res.status))) {
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "configured endpoint";
       throw new ApiError(
         `Forecast service at ${backendUrl} is asleep or unreachable.`,

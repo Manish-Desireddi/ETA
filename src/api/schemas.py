@@ -3,7 +3,7 @@ Pydantic v2 Request & Response Schemas for CascadeETA Simulation Backend.
 """
 
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 
 class ShipmentSummary(BaseModel):
@@ -72,11 +72,14 @@ class StageCascadeResponse(BaseModel):
 
 
 class CounterfactualSimulationRequest(BaseModel):
-    downstream_port_congestion_multiplier: float = Field(
-        1.0, ge=0.1, le=5.0, description="Multiplier on downstream node queue density"
+    # The second alias of each renamed field keeps callers of the first release working.
+    hub_congestion_multiplier: float = Field(
+        1.0, validation_alias=AliasChoices("hub_congestion_multiplier", "downstream_port_congestion_multiplier"),
+        ge=0.1, le=5.0, description="Multiplier on downstream node queue density"
     )
-    customs_dwell_offset_hours: float = Field(
-        0.0, ge=-10.0, le=48.0, description="Additive offset in hours to intermediate inspection/customs dwell"
+    hub_dwell_offset_hours: float = Field(
+        0.0, validation_alias=AliasChoices("hub_dwell_offset_hours", "customs_dwell_offset_hours"),
+        ge=-10.0, le=48.0, description="Additive offset in hours to every remaining hub stop"
     )
     transit_speed_multiplier: float = Field(
         1.0, ge=0.2, le=2.5, description="Transit linehaul speed multiplier (higher speed decreases transit duration)"
@@ -119,7 +122,7 @@ class ShapAttributionBreakdown(BaseModel):
     realized_residual_hours: Optional[float] = None
     upstream_inherited_delay_hours: float
     hub_congestion_hours: float
-    customs_cutoff_hours: float
+    schedule_cutoff_hours: float
     route_resistance_hours: float
     trip_adjustment_hours: float = Field(
         0.0, description="Shift that makes the stage forecasts add up to the trip-level ETA"

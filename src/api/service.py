@@ -13,6 +13,8 @@ import datetime
 import json
 import os
 import threading
+import logging
+import time
 import joblib
 import numpy as np
 
@@ -25,6 +27,8 @@ from src.models.risk import late_risk
 from src.models.train import load_journeys, save_models, train_models
 from src.models.explainer import StageCascadeTreeShapExplainer
 from src.models.split import create_out_of_time_split
+
+logger = logging.getLogger("cascade_eta.service")
 
 
 def to_datetime(val: Any) -> datetime.datetime:
@@ -122,6 +126,7 @@ class CascadeETAMLService:
         self.arrival_model: Optional[TripArrivalModel] = None
         self.explainer: Optional[StageCascadeTreeShapExplainer] = None
         self._is_initialized = False
+        self._started = time.monotonic()
         self._feature_inputs_by_id: Dict[str, Dict[str, Any]] = {}
         self._db_lock = threading.Lock()
         
@@ -288,7 +293,7 @@ class CascadeETAMLService:
             "completed_count": completed_count,
             "stages_per_journey": round(total_stages / max(1, total_shipments))
         }
-        print(f"Loaded {total_shipments} shipments and {total_stages} stages into fast in-memory cache.")
+        logger.info("loaded %d shipments and %d stages", total_shipments, total_stages)
 
     def initialize(self) -> None:
         if self._is_initialized:
@@ -299,16 +304,15 @@ class CascadeETAMLService:
         arrival_path = models_dir / "arrival_model.joblib"
 
         if cascade_path.exists() and arrival_path.exists():
-            print(f"Loading pre-trained CascadeETA ML artifacts from {models_dir}...")
             self.cascade_model = joblib.load(cascade_path)
             self.arrival_model = joblib.load(arrival_path)
             self.explainer = StageCascadeTreeShapExplainer(self.cascade_model)
             self._load_in_memory_cache()
             self._is_initialized = True
-            print("Pre-trained CascadeETA ML artifacts and in-memory cache loaded.")
+            logger.info("models loaded from %s in %.1fs", models_dir, time.monotonic() - self._started)
             return
 
-        print("No serialized model artifacts found. Training models in-memory and persisting to disk...")
+        logger.warning("no saved models in %s, training from the database", models_dir)
         matrix = self.feature_extractor.build_dataset_matrix()
         train_df, _, _ = create_out_of_time_split(matrix, self.feature_extractor.train_cutoff_ts)
         models = train_models(train_df, self.feature_extractor, load_journeys(self.db_path))
@@ -318,7 +322,20 @@ class CascadeETAMLService:
 
         self._load_in_memory_cache()
         self._is_initialized = True
-        print("CascadeETA ML Service initialization complete and artifacts persisted.")
+        logger.info("models trained and saved in %.1fs", time.monotonic() - self._started)
+
+    def _can_forecast(self) -> bool:
+        """Runs one real forecast; a process that answers but cannot predict is not healthy."""
+        try:
+            live = next(s for s in self._shipments_list if s["status"] == "IN_TRANSIT")
+            shipment, stages = self._get_raw_shipment_and_stages(live["shipment_id"])
+            low, median, high = self._forecast(
+                shipment, stages, resolve_inspection_stage(shipment, len(stages), None)
+            ).total_delays
+            return low <= median <= high
+        except Exception:
+            logger.exception("health forecast failed")
+            return False
 
     def get_health_telemetry(self) -> Dict[str, Any]:
         if not self._counts:
@@ -341,7 +358,9 @@ class CascadeETAMLService:
                 pass
 
         return {
-            "status": "ONLINE",
+            "status": "ONLINE" if self._can_forecast() else "DEGRADED",
+            "version": os.environ.get("RENDER_GIT_COMMIT", "")[:7] or None,
+            "uptime_seconds": round(time.monotonic() - self._started),
             "engine": "TripArrivalLightGBM+StageCascade",
             "replay_ts": to_iso8601(self._replay_ts),
             "total_shipments": self._counts.get("total_shipments", 0),
@@ -520,13 +539,13 @@ class CascadeETAMLService:
                         breach_prob,
                         shap.get("upstream_inherited_delay_hours", 0.0),
                         shap.get("hub_congestion_hours", 0.0),
-                        shap.get("customs_cutoff_hours", 0.0),
+                        shap.get("schedule_cutoff_hours", 0.0),
                         shap.get("route_resistance_hours", 0.0)
                     ])
                 finally:
                     write_conn.close()
         except Exception as exc:
-            print(f"WARN: simulation audit log write failed for {shipment_id}: {exc}")
+            logger.warning("simulation audit log write failed for %s: %s", shipment_id, exc)
 
     def simulate_counterfactual(
         self,

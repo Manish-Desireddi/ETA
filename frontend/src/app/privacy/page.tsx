@@ -44,6 +44,10 @@ export default function PrivacyPage() {
             and facility arrival/departure scans. Under no operational mode does the system collect or persist customer
             personal identities, payment instruments, package contents, or commercial invoice values.
           </p>
+          <p className="mt-3">
+            To limit abuse, the forecast service counts requests per IP address. The counts are held in memory only and are
+            lost when the service restarts. Hosting providers keep their own access logs.
+          </p>
         </section>
 
         {/* Section 2: Scan reconstruction */}

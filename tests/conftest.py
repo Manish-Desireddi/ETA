@@ -17,6 +17,10 @@ if _src_db.exists():
 
 os.environ["DATABASE_PATH"] = str(_tmp_db)
 os.environ["PERSIST_SIMULATION_LOG"] = "1"
+# The suite sends far more than a visitor would; the limits have their own tests.
+os.environ["RATE_LIMIT_PER_MINUTE"] = "0"
+os.environ["SIMULATE_LIMIT_PER_MINUTE"] = "0"
+os.environ.pop("API_KEY", None)
 
 
 def pytest_sessionfinish(session, exitstatus):

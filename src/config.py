@@ -44,6 +44,13 @@ class Settings:
         raw_cors: str = _get_required_env("CORS_ALLOWED_ORIGINS")
         self.cors_allowed_origins: List[str] = [orig.strip() for orig in raw_cors.split(",") if orig.strip()]
         
+        # Access control. No key means the API is open and only rate limited.
+        self.api_key: str = os.environ.get("API_KEY", "").strip()
+        self.rate_limit_per_minute: int = int(_get_required_env("RATE_LIMIT_PER_MINUTE"))
+        self.simulate_limit_per_minute: int = int(_get_required_env("SIMULATE_LIMIT_PER_MINUTE"))
+        debug = os.environ.get("DEBUG") == "1"
+        self.log_level: str = "DEBUG" if debug else os.environ.get("LOG_LEVEL", "INFO").upper()
+
         # Paths & Storage
         self.database_path: Path = ROOT_DIR / _get_required_env("DATABASE_PATH")
         self.raw_csv_path: Path = ROOT_DIR / _get_required_env("RAW_CSV_PATH")
