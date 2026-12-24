@@ -370,7 +370,7 @@
       "rmse": 2.072,
       "bias": 0.001,
       "asymmetric_cost": 1.839,
-      "interval_coverage_80": 0.714,
+      "interval_coverage_80": 0.818,
       "eta_already_passed_ignoring_elapsed": 0.077
     },
     "stage_overdue": {
@@ -382,7 +382,7 @@
       "rmse": 2.93,
       "bias": -0.458,
       "asymmetric_cost": 2.855,
-      "interval_coverage_80": 0.683,
+      "interval_coverage_80": 0.791,
       "eta_already_passed_ignoring_elapsed": 0.341
     },
     "late_risk": {
@@ -426,7 +426,7 @@
         "rmse": 3.861,
         "bias": -0.07,
         "asymmetric_cost": 2.746,
-        "interval_coverage_80": 0.766,
+        "interval_coverage_80": 0.831,
         "eta_already_passed_ignoring_elapsed": 0.078
       },
       "horizons": {
@@ -482,7 +482,7 @@
         "rmse": 2.057,
         "bias": -0.146,
         "asymmetric_cost": 1.901,
-        "interval_coverage_80": 0.758,
+        "interval_coverage_80": 0.825,
         "eta_already_passed_ignoring_elapsed": 0.078
       },
       "horizons": {

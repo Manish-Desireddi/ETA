@@ -66,7 +66,7 @@ These heads describe single stages. The headline ETA and its interval come from 
 ### Contract 2: Calibrated SLA Breach Probability
 The feed has no contractual SLA. Let $\tau_{\text{SLA}}$ be the 80th percentile of training-trip overrun, relative to typical duration, at destination stage $K$. Let $m$ and $w$ be the trip model's predicted remaining delay and P10 to P90 width at stage $s$, and $e_1, \dots, e_n$ its out-of-fold errors divided by $w$. The probability is the share of those errors that ends past the threshold:
 $$P(\text{Late}) = \frac{\#\{i : \delta^{(s)} + m + w e_i > \tau_{\text{SLA}},\ m + w e_i \ge r\}}{\#\{i : m + w e_i \ge r\}}$$
-where $r$ is how far the running stage has already gone past its typical duration. At a stage end nothing has been ruled out and every error counts. The same restricted errors give the 80% arrival interval and the median ETA, so the three always agree. At least 20 errors are kept, however long the wait.
+where $r$ is how far the running stage has already gone past its typical duration. At a stage end nothing has been ruled out and every error counts. The same restricted errors give the median ETA and the 80% arrival interval. While a stage is running the interval is also widened by a margin fitted on held-out trips, because later stages often win time back. At least 20 errors are kept, however long the wait.
 
 ### Contract 3: Additive TreeSHAP Variance Attribution
 For the predicted median delay residual $\widehat{\Delta d}^{(k)}$, TreeSHAP calculates the exact additive feature contribution $\phi_i$ satisfying the local accuracy axiom:

@@ -162,10 +162,10 @@ A forecast made at the last scan goes stale while the next stage runs. The serve
 
 | Hourly snapshots while a stage runs | Forecasts | MAE ignoring the wait | MAE served | Median error | 80% interval coverage | ETAs already past if the wait is ignored |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| All | 2,508 | 1.50 | **1.23** | 0.72 | 71% | 8% |
-| Stage already over its typical time | 540 | 3.15 | **1.75** | 0.85 | 68% | 34% |
+| All | 2,508 | 1.50 | **1.23** | 0.72 | 82% | 8% |
+| Stage already over its typical time | 540 | 3.15 | **1.75** | 0.85 | 79% | 34% |
 
-The interval is too narrow here: it covers 71% of arrivals instead of 80%, and 68% once a stage is overdue.
+The interval gets extra width here, measured on held-out training trips: ruling errors out assumes later stages run to plan, but trips often win time back.
 
 ### Backtest
 
@@ -173,9 +173,9 @@ Each row rebuilds the plan, thresholds, priors and models using only trips that 
 
 | Trained on trips arrived by | Train / test trips | Served MAE (h), stages 1 to 4 | Cascade alone (h) | Plan (h) | Coverage | Live MAE / coverage |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2018-09-22 03:58 | 1,050 / 354 | 1.34 / 1.29 / 1.17 / 1.06 | 1.35 / 1.34 / 1.18 / 1.08 | 1.47 / 1.39 / 1.25 / 1.11 | 78% / 80% / 81% / 85% | 1.81 / 77% |
-| 2018-09-25 22:05 | 1,487 / 353 | 1.05 / 0.96 / 0.91 / 0.91 | 1.14 / 1.09 / 1.01 / 1.01 | 1.23 / 1.15 / 1.06 / 1.02 | 80% / 82% / 82% / 81% | 1.22 / 76% |
-| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.91 / 0.86 / 0.82 / 0.77 | 0.94 / 0.91 / 0.88 / 0.80 | 1.04 / 0.96 / 0.93 / 0.83 | 84% / 84% / 82% / 83% | 1.23 / 71% |
+| 2018-09-22 03:58 | 1,050 / 354 | 1.34 / 1.29 / 1.17 / 1.06 | 1.35 / 1.34 / 1.18 / 1.08 | 1.47 / 1.39 / 1.25 / 1.11 | 78% / 80% / 81% / 85% | 1.81 / 83% |
+| 2018-09-25 22:05 | 1,487 / 353 | 1.05 / 0.96 / 0.91 / 0.91 | 1.14 / 1.09 / 1.01 / 1.01 | 1.23 / 1.15 / 1.06 / 1.02 | 80% / 82% / 82% / 81% | 1.22 / 82% |
+| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.91 / 0.86 / 0.82 / 0.77 | 0.94 / 0.91 / 0.88 / 0.80 | 1.04 / 0.96 / 0.93 / 0.83 | 84% / 84% / 82% / 83% | 1.23 / 82% |
 
 ### Late-risk calibration
 
@@ -194,10 +194,10 @@ Each row rebuilds the plan, thresholds, priors and models using only trips that 
 - **Route and vehicle priors:** out-of-fold for training trips.
 - **Hub load:** counts every truck in the feed, not only the modelled trips.
 - **Rollout-aware training:** later stages are trained on predicted upstream state, which is what they see at inference.
-- **Intervals and late risk:** both are read from the out-of-fold errors of the trip model, scaled by its predicted P10 to P90 width.
-- **Tuning:** sharing one trip model across stages, the interval scaling, the handling of elapsed time and dropping the separate late-risk classifier were all chosen on a chronological split inside the training window. So were the weights of the cascade's central estimate. The definition of "typical duration" was revised after seeing headline test results, so treat small differences between versions with care.
+- **Intervals and late risk:** both are read from the out-of-fold errors of the trip model, scaled by its predicted P10 to P90 width. While a stage is running the interval also gets a margin fitted on hourly looks at held-out training trips.
+- **Tuning:** sharing one trip model across stages, the interval scaling, the handling of elapsed time, the margin on live intervals and dropping the separate late-risk classifier were all chosen on a chronological split inside the training window. So were the weights of the cascade's central estimate. The definition of "typical duration" was revised after seeing headline test results, so treat small differences between versions with care.
 
-**Known limits:** the feed covers 24 days, so there is no seasonality. Intervals are too narrow for trucks whose current stage is overdue. Simulator effects are heuristic, not learned from interventions.
+**Known limits:** the feed covers 24 days, so there is no seasonality. Simulator effects are heuristic, not learned from interventions.
 
 ---
 
@@ -252,7 +252,7 @@ Open `http://localhost:3000` to interact with the CascadeETA Control Plane (Next
 
 ### 5.6 Automated Test Suite
 ```bash
-# Run pytest verification suite (63 tests)
+# Run pytest verification suite (64 tests)
 python -m pytest tests/ -v
 ```
 
