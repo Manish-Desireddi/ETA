@@ -63,6 +63,8 @@ interface HealthTelemetry {
   model_horizon_mae: Record<string, number>;
 }
 
+const STARTING_NOTICE_MS = 4000;
+
 export default function DashboardPage() {
   const [shipments, setShipments] = useState<ShipmentSummary[]>([]);
   const [selectedShipmentId, setSelectedShipmentId] = useState<string | null>(null);
@@ -211,15 +213,15 @@ export default function DashboardPage() {
   // 1. Fetch initial shipment cohort with limit=300
   const loadShipments = useCallback(async () => {
     const startTime = performance.now();
+    // A sleeping host holds the first request while it boots, so say so instead of showing nothing.
+    const startingTimer = setTimeout(() => setUiState("ASLEEP"), STARTING_NOTICE_MS);
     try {
       setIsLoadingShipments(true);
       setErrorMessage(undefined);
       const data = await apiFetch<ShipmentSummary[]>("/api/shipments?limit=300");
 
-      const elapsed = performance.now() - startTime;
-      if (elapsed > 1500) {
-        setUiState("SLOW_NETWORK");
-      }
+      setUiState((prev) => (prev === "ASLEEP" ? null : prev));
+      setIsBackendOnline(true);
 
       setShipments(data);
       if (data.length > 0 && !hasHydratedInitialRef.current) {
@@ -264,9 +266,12 @@ export default function DashboardPage() {
           return;
         }
       }
-      setUiState("ERROR");
+      const asleep = (err instanceof ApiError && err.isProxyError) || performance.now() - startTime > STARTING_NOTICE_MS;
+      if (asleep) setIsBackendOnline(false);
+      setUiState(asleep ? "ASLEEP" : "ERROR");
       setErrorMessage(err?.message || "Failed to load active shipment cohort.");
     } finally {
+      clearTimeout(startingTimer);
       setIsLoadingShipments(false);
     }
   }, []);
@@ -305,7 +310,9 @@ export default function DashboardPage() {
           return;
         }
       }
-      setUiState("ERROR");
+      const asleep = err instanceof ApiError && err.isProxyError;
+      if (asleep) setIsBackendOnline(false);
+      setUiState(asleep ? "ASLEEP" : "ERROR");
       setErrorMessage(err?.message || "Failed to load stage cascade projections.");
     } finally {
       setIsLoadingCascade(false);
@@ -315,6 +322,15 @@ export default function DashboardPage() {
   useEffect(() => {
     loadCascade();
   }, [loadCascade]);
+
+  // The health poll notices when a sleeping backend is back; reload what failed meanwhile.
+  useEffect(() => {
+    if (uiState === "ASLEEP" && isBackendOnline && !isLoadingShipments) {
+      setUiState(null);
+      loadShipments();
+      loadCascade();
+    }
+  }, [uiState, isBackendOnline, isLoadingShipments, loadShipments, loadCascade]);
 
   // 3. Fetch TreeSHAP explanation when stage, horizon, or shipment changes
   useEffect(() => {
@@ -569,6 +585,7 @@ export default function DashboardPage() {
       <StateBanner
         state={uiState}
         errorMessage={errorMessage}
+        wakeUrl={`${process.env.NEXT_PUBLIC_BACKEND_URL}/health`}
         onRetry={() => {
           setUiState(null);
           loadShipments();

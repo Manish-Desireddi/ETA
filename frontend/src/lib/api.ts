@@ -38,11 +38,11 @@ export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T
   const isJson = contentType.includes("application/json");
 
   if (!res.ok || !isJson) {
-    // If backend is unreachable or returning HTML proxy error (e.g. 502, 503, 504)
-    if (contentType.includes("text/html") || [502, 503, 504].includes(res.status)) {
+    // A sleeping free-tier host answers 429 or an HTML page at its edge; the API itself never does.
+    if (contentType.includes("text/html") || [429, 502, 503, 504].includes(res.status)) {
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "configured endpoint";
       throw new ApiError(
-        `Backend API service at ${backendUrl} is unreachable. Ensure the FastAPI server is running to sync live telemetry.`,
+        `Forecast service at ${backendUrl} is asleep or unreachable.`,
         res.status,
         res.statusText,
         true
