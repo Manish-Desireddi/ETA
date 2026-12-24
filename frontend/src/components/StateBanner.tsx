@@ -52,13 +52,12 @@ export const StateBanner: React.FC<StateBannerProps> = ({
 
   const activeState = isClientOffline ? "OFFLINE" : state;
 
-  if (!activeState) return null;
-
   return (
     <div
+      // Stays mounted while empty: screen readers only announce changes inside an existing region.
       role="status"
-      aria-live="polite"
-      className={`shrink-0 text-xs font-mono transition-all duration-300 ${activeState === "SIMULATION_SUCCESS" ? "" : "w-full px-4 py-2"}`}
+      aria-live={activeState === "ERROR" || activeState === "OFFLINE" ? "assertive" : "polite"}
+      className={`shrink-0 text-xs font-mono ${!activeState || activeState === "SIMULATION_SUCCESS" ? "" : "w-full px-4 py-2"}`}
     >
       {activeState === "OFFLINE" && (
         <div className="flex items-center justify-between bg-[var(--risk-elevated-bg)] border border-[var(--risk-elevated-border)] text-[var(--text-primary)] px-4 py-2 rounded-lg shadow-sm">

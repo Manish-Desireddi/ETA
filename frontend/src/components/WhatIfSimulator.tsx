@@ -17,7 +17,17 @@ export interface SimulationResult {
   delta_delay_hours: number;
   delta_breach_probability: number;
   simulated_risk_tier?: string;
+  effects: { load_doubling: MeasuredEffect; carry: Record<"DWELL" | "TRANSIT", MeasuredEffect> };
 }
+
+interface MeasuredEffect {
+  hours: number;
+  low: number;
+  high: number;
+  n_stages: number;
+}
+
+const toMinutes = (hours: number) => (hours * 60).toFixed(1);
 
 interface WhatIfSimulatorProps {
   shipmentId: string;
@@ -120,8 +130,10 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             </label>
             <span className="font-mono font-bold text-[var(--text-primary)]">{congestionMult.toFixed(1)}x Density</span>
           </div>
-          <p className="text-xs text-[var(--text-muted)] mb-2.5">
-            More or fewer trucks arriving at the remaining hubs than usual
+          <p id="congestion-slider-hint" className="text-xs text-[var(--text-muted)] mb-2.5">
+            {noDwellLeft
+              ? "No hub stops left after this horizon, so hub load cannot change the arrival"
+              : "More or fewer trucks arriving at the remaining hubs than usual"}
           </p>
           <input
             id="congestion-slider"
@@ -131,8 +143,10 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             step="0.1"
             value={congestionMult}
             onChange={(e) => setCongestionMult(parseFloat(e.target.value))}
+            disabled={noDwellLeft}
             aria-label="Downstream sort hub arrival density multiplier"
-            className="w-full accent-[var(--accent-primary)] cursor-pointer h-1.5 rounded-lg bg-[var(--surface-card)]"
+            aria-describedby="congestion-slider-hint"
+            className="w-full accent-[var(--accent-primary)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed h-1.5 rounded-lg bg-[var(--surface-card)]"
           />
           <div className="flex justify-between text-xs font-mono text-[var(--text-muted)] mt-1">
             <span>0.5x (Quiet hub)</span>
@@ -234,7 +248,8 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
         )}
       </button>
 
-      {/* Before / after comparison */}
+      {/* Before / after comparison; the region stays mounted so the result is announced */}
+      <div role="status">
       {simResult && (
         <div className="p-4 bg-[var(--surface-subtle)] border border-[var(--border-default)] rounded-xl space-y-3 animate-fadeIn">
           <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
@@ -286,10 +301,15 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             </span>
           </div>
           <p className="text-xs text-[var(--text-muted)]">
-            Heuristic what-if: slider effects are applied to the model inputs of downstream stages, not learned from interventions.
+            Speed and extra dwell are arithmetic. Hub load and knock-on delay are measured on{" "}
+            {simResult.effects.load_doubling.n_stages.toLocaleString()} past hub stops: doubling the load changes a stop by{" "}
+            {toMinutes(simResult.effects.load_doubling.hours)} min (95% range {toMinutes(simResult.effects.load_doubling.low)} to{" "}
+            {toMinutes(simResult.effects.load_doubling.high)}), and later stages keep almost all of an added delay. These are
+            past patterns, not controlled tests.
           </p>
         </div>
       )}
+      </div>
     </div>
   );
 };

@@ -85,9 +85,9 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
       desc: "Rolling 24h arrival density, queue utilization proxy, and congestion x dwell",
     },
     {
-      name: "Dispatch Cutoff Timing",
+      name: "Dispatch Timing",
       delta: schedule_cutoff_hours,
-      desc: "Hours until shift cutoff, Friday night cliff, and cyclical arrival hour",
+      desc: "Wait for the next wave of departures, time of day, and weekend arrival",
     },
     {
       name: "Route & Resistance Dynamics",

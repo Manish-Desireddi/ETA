@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   SearchX,
+  Download,
 } from "lucide-react";
 import {
   formatDelayHours,
@@ -17,6 +18,7 @@ import {
   formatRoute,
   formatCarrier,
 } from "../lib/formatters";
+import { downloadCohortCsv } from "../lib/export";
 
 export interface ShipmentSummary {
   shipment_id: string;
@@ -37,6 +39,9 @@ export interface ShipmentSummary {
   risk_tier: "NO RISK" | "LOW" | "ELEVATED" | "CRITICAL";
   current_stage_sequence: number;
   total_stages?: number;
+  sla_breach_probability?: number | null;
+  p50_eta_ts?: string | null;
+  stalled_hours?: number | null;
 }
 
 interface CohortExplorerProps {
@@ -128,9 +133,25 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
               Shipment Cohorts
             </h2>
           </div>
-          <span className="px-2 py-0.5 text-xs font-mono font-semibold rounded-full bg-[var(--surface-card)] text-[var(--text-primary)] border border-[var(--border-default)]">
-            {filtered.length} Shipments
-          </span>
+          <div className="flex items-center gap-2">
+            <span
+              role="status"
+              className="px-2 py-0.5 text-xs font-mono font-semibold rounded-full bg-[var(--surface-card)] text-[var(--text-primary)] border border-[var(--border-default)]"
+            >
+              {filtered.length} Shipments
+            </span>
+            <button
+              type="button"
+              onClick={() => downloadCohortCsv(filtered)}
+              disabled={filtered.length === 0}
+              aria-label={`Export ${filtered.length} listed shipments as CSV`}
+              title="Export the listed shipments as CSV"
+              className="min-h-8 px-2 rounded-md text-xs font-semibold flex items-center gap-1.5 border border-[var(--border-default)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              CSV
+            </button>
+          </div>
         </div>
 
         {/* Search */}
@@ -220,7 +241,8 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
 
       {/* Shipment Cards List */}
       <div
-        role="feed"
+        role="region"
+        aria-label="Shipments"
         aria-busy={isLoading}
         className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2"
       >

@@ -169,7 +169,7 @@ const FEATURE_NAME_DIRECTORY: Record<string, string> = {
   projected_arrival_hour_sin: "Arrival Hour Cycle (Sin)",
   projected_arrival_hour_cos: "Arrival Hour Cycle (Cos)",
   is_weekend_arrival: "Weekend Arrival Flag",
-  hours_until_next_cutoff: "Hours to Shift Cutoff",
+  hours_to_dispatch: "Wait for Next Departures",
   node_arrival_density_24h: "Hub Arrival Density (24h)",
   queue_util_ratio: "Queue Utilization Ratio",
   queue_utilization_ratio: "Queue Utilization Ratio",

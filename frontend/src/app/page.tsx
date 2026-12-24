@@ -6,6 +6,7 @@ import { CohortExplorer, ShipmentSummary } from "../components/CohortExplorer";
 import { CascadeTimelineDAG, StageCascadeData } from "../components/CascadeTimelineDAG";
 import type { ShapBreakdown } from "../components/ShapWaterfallPanel";
 import type { SimulationResult } from "../components/WhatIfSimulator";
+import { AlertsMenu } from "../components/AlertsMenu";
 import { StateBanner, UIStateType } from "../components/StateBanner";
 import { apiFetch, ApiError } from "../lib/api";
 import { formatFeedDate, formatFeedTime, formatRoute, formatShipmentId } from "../lib/formatters";
@@ -455,8 +456,24 @@ export default function DashboardPage() {
     return shipments.find((s) => s.shipment_id === selectedShipmentId);
   }, [shipments, selectedShipmentId]);
 
+  const selectShipment = (id: string) => {
+    setSelectedShipmentId(id);
+    trackEvent("NAVIGATION", "SELECT_SHIPMENT", { shipment_id: id });
+    const found = shipments.find((s) => s.shipment_id === id);
+    if (found) {
+      const maxStages = found.total_stages || 5;
+      const rawHorizon = found.status === "IN_TRANSIT"
+        ? Math.max(1, found.current_stage_sequence)
+        : Math.min(3, Math.max(1, found.current_stage_sequence - 1));
+      const clampedHorizon = Math.max(1, Math.min(rawHorizon, maxStages - 1));
+      setInspectionHorizon(clampedHorizon);
+      setSelectedStageSeq(Math.min(clampedHorizon + 1, maxStages));
+    }
+    setMobileTab("CASCADE");
+  };
+
   return (
-    <div className="flex flex-col min-h-dvh lg:h-dvh bg-[var(--surface-base)] text-[var(--text-primary)] font-sans">
+    <div className="flex flex-col min-h-[calc(100dvh-var(--consent-height,0px))] lg:h-[calc(100dvh-var(--consent-height,0px))] bg-[var(--surface-base)] text-[var(--text-primary)] font-sans">
       {/* Skip to Main Content Link for A11y */}
       <a
         href="#main-content"
@@ -524,6 +541,8 @@ export default function DashboardPage() {
             </span>
           </div>
 
+          <AlertsMenu shipments={shipments} onSelectShipment={selectShipment} />
+
           {/* Theme Toggle Button */}
           <button
             type="button"
@@ -543,6 +562,7 @@ export default function DashboardPage() {
             type="button"
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
             aria-label="Toggle mobile menu"
+            aria-expanded={isMobileMenuOpen}
             className="lg:hidden p-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
           >
             {isMobileMenuOpen ? (
@@ -594,6 +614,12 @@ export default function DashboardPage() {
         onDismiss={() => setUiState(null)}
       />
 
+      <p role="status" className="sr-only">
+        {cascadeData && !isLoadingCascade
+          ? `${formatShipmentId(cascadeData.shipment.shipment_id)}: arrival ${formatFeedTime(cascadeData.p50_eta_ts)}, late risk ${Math.round(cascadeData.sla_breach_probability * 100)}%`
+          : ""}
+      </p>
+
       {/* 3-Column Desktop Grid / 1-Column Responsive Main Workspace */}
       <main
         id="main-content"
@@ -609,21 +635,7 @@ export default function DashboardPage() {
           <CohortExplorer
             shipments={shipments}
             selectedShipmentId={selectedShipmentId}
-            onSelectShipment={(id) => {
-              setSelectedShipmentId(id);
-              trackEvent("NAVIGATION", "SELECT_SHIPMENT", { shipment_id: id });
-              const found = shipments.find((s) => s.shipment_id === id);
-              if (found) {
-                const maxStages = found.total_stages || 5;
-                const rawHorizon = found.status === "IN_TRANSIT"
-                  ? Math.max(1, found.current_stage_sequence)
-                  : Math.min(3, Math.max(1, found.current_stage_sequence - 1));
-                const clampedHorizon = Math.max(1, Math.min(rawHorizon, maxStages - 1));
-                setInspectionHorizon(clampedHorizon);
-                setSelectedStageSeq(Math.min(clampedHorizon + 1, maxStages));
-              }
-              setMobileTab("CASCADE");
-            }}
+            onSelectShipment={selectShipment}
             isLoading={isLoadingShipments}
           />
         </section>
@@ -674,6 +686,7 @@ export default function DashboardPage() {
                 setActiveRightTab("EXPLAIN");
                 trackEvent("UI_INTERACTION", "SWITCH_TAB", { tab: "EXPLAIN" });
               }}
+              aria-pressed={activeRightTab === "EXPLAIN"}
               className={`flex-1 py-3 text-xs font-semibold flex items-center justify-center gap-2 border-b-2 transition-all ${
                 activeRightTab === "EXPLAIN"
                   ? "border-[var(--accent-primary)] text-[var(--text-primary)] bg-[var(--surface-base)]"
@@ -689,6 +702,7 @@ export default function DashboardPage() {
                 setActiveRightTab("SIMULATE");
                 trackEvent("UI_INTERACTION", "SWITCH_TAB", { tab: "SIMULATE" });
               }}
+              aria-pressed={activeRightTab === "SIMULATE"}
               className={`flex-1 py-3 text-xs font-semibold flex items-center justify-center gap-2 border-b-2 transition-all ${
                 activeRightTab === "SIMULATE"
                   ? "border-[var(--accent-primary)] text-[var(--text-primary)] bg-[var(--surface-base)]"
@@ -777,11 +791,12 @@ export default function DashboardPage() {
       {/* Sticky Bottom Tab Bar for Mobile (< lg) */}
       <nav
         aria-label="Mobile workspace view switcher"
-        className="lg:hidden sticky bottom-0 z-30 border-t border-[var(--border-default)] bg-[var(--surface-header)] px-2 py-1.5 flex items-center justify-around shadow-lg"
+        className="lg:hidden sticky bottom-[var(--consent-height,0px)] z-30 border-t border-[var(--border-default)] bg-[var(--surface-header)] px-2 py-1.5 flex items-center justify-around shadow-lg"
       >
         <button
           type="button"
           onClick={() => setMobileTab("COHORTS")}
+          aria-pressed={mobileTab === "COHORTS"}
           className={`flex-1 py-1.5 px-2 flex flex-col items-center gap-0.5 rounded-lg text-xs font-semibold transition-colors ${
             mobileTab === "COHORTS"
               ? "text-[var(--text-primary)] bg-[var(--surface-subtle)]"
@@ -794,6 +809,7 @@ export default function DashboardPage() {
         <button
           type="button"
           onClick={() => setMobileTab("CASCADE")}
+          aria-pressed={mobileTab === "CASCADE"}
           className={`flex-1 py-1.5 px-2 flex flex-col items-center gap-0.5 rounded-lg text-xs font-semibold transition-colors ${
             mobileTab === "CASCADE"
               ? "text-[var(--text-primary)] bg-[var(--surface-subtle)]"
@@ -806,6 +822,7 @@ export default function DashboardPage() {
         <button
           type="button"
           onClick={() => setMobileTab("ATTRIBUTION")}
+          aria-pressed={mobileTab === "ATTRIBUTION"}
           className={`flex-1 py-1.5 px-2 flex flex-col items-center gap-0.5 rounded-lg text-xs font-semibold transition-colors ${
             mobileTab === "ATTRIBUTION"
               ? "text-[var(--text-primary)] bg-[var(--surface-subtle)]"

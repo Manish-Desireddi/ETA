@@ -1,39 +1,33 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ShieldCheck, Sliders, X } from "lucide-react";
+
+const CONSENT_KEY = "cascade_eta_cookie_consent";
 
 export const CookieConsentBanner: React.FC = () => {
   const [isVisible, setIsVisible] = useState(false);
-  const [showPreferences, setShowPreferences] = useState(false);
-  const [analyticsConsent, setAnalyticsConsent] = useState(true);
+  const barRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const consent = localStorage.getItem("cascade_eta_cookie_consent");
-      if (!consent) {
-        setIsVisible(true);
-      }
-    }
+    setIsVisible(!localStorage.getItem(CONSENT_KEY));
   }, []);
 
-  const handleAcceptAll = () => {
-    localStorage.setItem("cascade_eta_cookie_consent", "ALL");
-    setIsVisible(false);
-  };
+  // Pages shorten themselves by this height instead of letting the bar cover their controls.
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!isVisible || !bar) return;
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() => root.style.setProperty("--consent-height", `${bar.offsetHeight}px`));
+    observer.observe(bar);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--consent-height");
+    };
+  }, [isVisible]);
 
-  const handleRejectAll = () => {
-    localStorage.setItem("cascade_eta_cookie_consent", "NECESSARY_ONLY");
-    setIsVisible(false);
-  };
-
-  const handleSavePreferences = () => {
-    localStorage.setItem(
-      "cascade_eta_cookie_consent",
-      analyticsConsent ? "ANALYTICS_ONLY" : "NECESSARY_ONLY"
-    );
-    setShowPreferences(false);
+  const choose = (value: "ALL" | "NECESSARY_ONLY") => {
+    localStorage.setItem(CONSENT_KEY, value);
     setIsVisible(false);
   };
 
@@ -41,94 +35,28 @@ export const CookieConsentBanner: React.FC = () => {
 
   return (
     <aside
-      aria-label="Privacy and Cookie Consent"
-      className="fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:max-w-md z-50 bg-[var(--surface-card)] backdrop-blur-md border border-[var(--border-default)] rounded-xl p-4 shadow-xl text-[var(--text-primary)] text-xs font-sans"
+      ref={barRef}
+      aria-label="Privacy choice"
+      className="fixed bottom-0 inset-x-0 z-40 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 sm:px-6 py-2.5 border-t border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--text-secondary)] text-xs"
     >
-      <div className="flex items-start gap-3 mb-3">
-        <ShieldCheck className="w-5 h-5 text-[var(--text-primary)] shrink-0 mt-0.5" />
-        <div>
-          <h3 className="font-bold text-[var(--text-primary)] mb-1">Telemetry & Privacy Notice</h3>
-          <p className="text-[var(--text-secondary)] text-xs leading-relaxed">
-            CascadeETA processes logistics movement telemetry to calibrate cascade ETA models. We use
-            strictly necessary operational cookies and privacy-respecting analytics in compliance
-            with GDPR.
-          </p>
-        </div>
-      </div>
-
-      {showPreferences ? (
-        <div className="border-t border-[var(--border-subtle)] pt-3 mb-3 space-y-2 text-xs">
-          <div className="flex items-center justify-between">
-            <div>
-              <span className="font-bold text-[var(--text-primary)] block">Strictly Necessary</span>
-              <span className="text-[var(--text-muted)] text-xs">Required for simulation routing and session persistence</span>
-            </div>
-            <input type="checkbox" checked disabled className="accent-[var(--accent-primary)] rounded" />
-          </div>
-          <div className="flex items-center justify-between">
-            <div>
-              <span className="font-bold text-[var(--text-primary)] block">Telemetry & Analytics</span>
-              <span className="text-[var(--text-muted)] text-xs">Aggregated latency and model calibration telemetry</span>
-            </div>
-            <input
-              type="checkbox"
-              checked={analyticsConsent}
-              onChange={(e) => setAnalyticsConsent(e.target.checked)}
-              className="accent-[var(--accent-primary)] rounded cursor-pointer"
-            />
-          </div>
-        </div>
-      ) : null}
-
-      <div className="flex items-center justify-between pt-2 border-t border-[var(--border-subtle)] gap-2">
-        <div className="flex gap-2">
-          {showPreferences ? (
-            <button
-              type="button"
-              onClick={handleSavePreferences}
-              className="px-3 py-1.5 bg-[var(--accent-primary)] hover:opacity-90 text-[var(--surface-base)] rounded-lg font-bold text-xs transition-colors focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-            >
-              Save Preferences
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={handleAcceptAll}
-                className="px-3 py-1.5 bg-[var(--accent-primary)] hover:opacity-90 text-[var(--surface-base)] rounded-lg font-bold text-xs transition-colors focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-              >
-                Accept All
-              </button>
-              <button
-                type="button"
-                onClick={handleRejectAll}
-                className="px-3 py-1.5 bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] rounded-lg font-bold text-xs border border-[var(--border-default)] transition-colors focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-              >
-                Reject Non-Essential
-              </button>
-            </>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowPreferences(!showPreferences)}
-          aria-label="Customize cookie preferences"
-          className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-        >
-          <Sliders className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      <div className="mt-2 text-center text-xs text-[var(--text-muted)]">
-        Read our{" "}
-        <Link href="/privacy" className="underline hover:text-[var(--text-primary)] transition-colors">
-          Privacy Policy
-        </Link>{" "}
-        and{" "}
-        <Link href="/terms" className="underline hover:text-[var(--text-primary)] transition-colors">
-          Terms of Service
+      <p className="flex-1 basis-72">
+        This site keeps your theme and privacy choice in your browser. If you allow it, it also keeps a random session ID
+        for usage events. Those stay in your browser too.{" "}
+        <Link href="/privacy" className="underline hover:text-[var(--text-primary)]">
+          Privacy
         </Link>
-        .
+      </p>
+      <div className="flex gap-2">
+        {([["NECESSARY_ONLY", "Only what is needed"], ["ALL", "Allow usage events"]] as const).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => choose(value)}
+            className="min-h-8 px-3 rounded-lg font-semibold border border-[var(--border-default)] bg-[var(--surface-subtle)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+          >
+            {label}
+          </button>
+        ))}
       </div>
     </aside>
   );
