@@ -122,7 +122,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
 
   return (
     <aside
-      aria-label="Shipment Cohort Explorer"
+      aria-label="Trip list"
       className="flex flex-col h-full min-h-0 bg-[var(--surface-card)] border border-[var(--border-default)] rounded-xl overflow-hidden shadow-xl"
     >
       {/* Header */}
@@ -131,7 +131,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
           <div className="flex items-center gap-2">
             <Truck className="w-4 h-4 text-[var(--text-primary)]" aria-hidden="true" />
             <h2 className="text-xs font-bold tracking-wider uppercase text-[var(--text-primary)]">
-              Shipment Cohorts
+              Trips
             </h2>
           </div>
           <div className="flex items-center gap-2">
@@ -139,14 +139,14 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
               role="status"
               className="px-2 py-0.5 text-xs font-mono font-semibold rounded-full bg-[var(--surface-card)] text-[var(--text-primary)] border border-[var(--border-default)]"
             >
-              {filtered.length} Shipments
+              {filtered.length} listed
             </span>
             <button
               type="button"
               onClick={() => downloadCohortCsv(filtered)}
               disabled={filtered.length === 0}
-              aria-label={`Export ${filtered.length} listed shipments as CSV`}
-              title="Export the listed shipments as CSV"
+              aria-label={`Export ${filtered.length} listed trips as CSV`}
+              title="Export the listed trips as CSV"
               className="min-h-8 px-2 rounded-md text-xs font-semibold flex items-center gap-1.5 border border-[var(--border-default)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -163,7 +163,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
             placeholder="Search trip ID or hub"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            aria-label="Search shipment cohorts"
+            aria-label="Search trips"
             className="w-full pl-8 pr-3 py-1.5 text-xs bg-[var(--surface-base)] border border-[var(--border-default)] rounded-lg text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--border-focus)] transition-colors"
           />
         </div>
@@ -207,7 +207,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label="Filter by operational status"
+            aria-label="Filter by status"
             className="min-w-0 w-full min-h-8 py-1 px-1.5 text-xs bg-[var(--surface-base)] border border-[var(--border-default)] rounded-md text-[var(--text-secondary)] focus:outline-none focus-visible:border-[var(--border-focus)] cursor-pointer"
           >
             <option value="ALL">Any status</option>
@@ -217,7 +217,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
           <select
             value={carrierFilter}
             onChange={(e) => setCarrierFilter(e.target.value)}
-            aria-label="Filter by carrier"
+            aria-label="Filter by vehicle type"
             className="min-w-0 w-full min-h-8 py-1 px-1.5 text-xs bg-[var(--surface-base)] border border-[var(--border-default)] rounded-md text-[var(--text-secondary)] focus:outline-none focus-visible:border-[var(--border-focus)] cursor-pointer"
           >
             <option value="ALL">Any vehicle</option>
@@ -250,12 +250,12 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
         {isLoading ? (
           <div className="flex flex-col items-center justify-center h-48 text-[var(--text-muted)] gap-2">
             <div className="w-5 h-5 border-2 border-[var(--text-primary)] border-t-transparent rounded-full animate-spin" />
-            <span className="text-xs font-mono">Syncing telemetry cohorts...</span>
+            <span className="text-xs font-mono">Loading trips...</span>
           </div>
         ) : filtered.length === 0 ? (
           <div className="text-center py-12 px-4 text-xs text-[var(--text-muted)]">
             <SearchX className="w-8 h-8 mx-auto mb-2 text-[var(--text-muted)]" aria-hidden="true" />
-            <p className="font-semibold text-[var(--text-secondary)]">No matching shipments</p>
+            <p className="font-semibold text-[var(--text-secondary)]">No matching trips</p>
             <p className="text-xs mt-1">Try resetting the status or risk tier filters.</p>
           </div>
         ) : (

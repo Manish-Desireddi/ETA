@@ -27,3 +27,6 @@ AGENTS.md
 
 # Environment
 .env.local
+# Playwright
+frontend/test-results/
+frontend/playwright-report/

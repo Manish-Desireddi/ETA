@@ -33,7 +33,7 @@ const ShapWaterfallPanel = dynamic(
     loading: () => (
       <div className="flex flex-col items-center justify-center p-8 text-xs font-mono text-[var(--text-muted)] gap-2">
         <div className="w-5 h-5 border-2 border-[var(--text-primary)] border-t-transparent rounded-full animate-spin" />
-        <span>Loading TreeSHAP attributions...</span>
+        <span>Loading the explanation...</span>
       </div>
     ),
     ssr: false,
@@ -46,7 +46,7 @@ const WhatIfSimulator = dynamic(
     loading: () => (
       <div className="flex flex-col items-center justify-center p-8 text-xs font-mono text-[var(--text-muted)] gap-2">
         <div className="w-5 h-5 border-2 border-[var(--text-primary)] border-t-transparent rounded-full animate-spin" />
-        <span>Loading counterfactual simulator...</span>
+        <span>Loading the simulator...</span>
       </div>
     ),
     ssr: false,
@@ -277,7 +277,7 @@ export default function DashboardPage() {
       const asleep = (err instanceof ApiError && err.isProxyError) || performance.now() - startTime > STARTING_NOTICE_MS;
       if (asleep) setIsBackendOnline(false);
       setUiState(asleep ? "ASLEEP" : "ERROR");
-      setErrorMessage(err?.message || "Failed to load active shipment cohort.");
+      setErrorMessage(err?.message || "The trip list could not be loaded.");
     } finally {
       clearTimeout(startingTimer);
       setIsLoadingShipments(false);
@@ -322,7 +322,7 @@ export default function DashboardPage() {
       const asleep = err instanceof ApiError && err.isProxyError;
       if (asleep) setIsBackendOnline(false);
       setUiState(asleep ? "ASLEEP" : "ERROR");
-      setErrorMessage(err?.message || "Failed to load stage cascade projections.");
+      setErrorMessage(err?.message || "The forecast could not be loaded.");
     } finally {
       setIsLoadingCascade(false);
     }
@@ -378,7 +378,6 @@ export default function DashboardPage() {
 
   // Handle What-If Counterfactual simulation
   const handleSimulate = async (params: {
-    congestionMult: number;
     dwellOffset: number;
     speedMult: number;
     targetStageSeq?: number;
@@ -394,7 +393,6 @@ export default function DashboardPage() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            hub_congestion_multiplier: params.congestionMult,
             hub_dwell_offset_hours: params.dwellOffset,
             transit_speed_multiplier: params.speedMult,
             target_stage_seq: stageToSimulate,
@@ -407,9 +405,8 @@ export default function DashboardPage() {
 
       setScenario({
         changes: [
-          params.speedMult !== 1 && `Driving speed ${params.speedMult.toFixed(2)}x`,
+          params.speedMult !== 1 && `Driving at ${Math.round(params.speedMult * 100)}% speed`,
           params.dwellOffset !== 0 && `${params.dwellOffset > 0 ? "+" : ""}${params.dwellOffset.toFixed(1)}h at each hub stop`,
-          params.congestionMult !== 1 && `Hub load ${params.congestionMult.toFixed(1)}x`,
         ]
           .filter(Boolean)
           .join(", "),
@@ -438,7 +435,6 @@ export default function DashboardPage() {
         shipment_id: selectedShipmentId,
         inspection_horizon: inspectionHorizon,
         target_stage_seq: stageToSimulate,
-        congestion_mult: params.congestionMult,
         dwell_offset_hours: params.dwellOffset,
         speed_mult: params.speedMult,
       });
@@ -456,7 +452,7 @@ export default function DashboardPage() {
         }
       }
       setUiState("ERROR");
-      setErrorMessage(err?.message || "Counterfactual simulation failed.");
+      setErrorMessage(err?.message || "The scenario could not be calculated.");
     } finally {
       setIsSimulating(false);
     }
@@ -505,7 +501,7 @@ export default function DashboardPage() {
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-1.5 focus:bg-[var(--accent-primary)] focus:text-[var(--surface-base)] focus:rounded-md focus:text-xs focus:font-bold focus:shadow-xl"
       >
-        Skip to main workspace
+        Skip to main content
       </a>
 
       {/* Top Enterprise Navigation Header */}
@@ -518,7 +514,7 @@ export default function DashboardPage() {
             <h1 className="text-sm font-bold tracking-tight text-[var(--text-primary)] flex items-center gap-2 whitespace-nowrap">
               CASCADE-ETA
               <span className="hidden 2xl:inline-block text-xs font-mono uppercase px-2 py-0.5 rounded bg-[var(--surface-subtle)] text-[var(--text-primary)] border border-[var(--border-default)] font-medium">
-                Multi-Stage Delay Propagation Engine
+                Truck arrival forecasts
               </span>
             </h1>
           </div>
@@ -533,8 +529,8 @@ export default function DashboardPage() {
               }`}
               aria-hidden="true"
             />
-            <span className="text-[var(--text-muted)]" title="LightGBM quantile cascade">
-              Cascade ML:{" "}
+            <span className="text-[var(--text-muted)]" title="Whether the forecast service is answering">
+              Forecasts:{" "}
               <strong
                 className={`${
                   isBackendOnline ? "text-[var(--risk-low)]" : "text-[var(--risk-critical)]"
@@ -548,21 +544,21 @@ export default function DashboardPage() {
           <div className="hidden 2xl:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3">
             <Database className="w-3.5 h-3.5 text-[var(--text-primary)]" aria-hidden="true" />
             <span>
-              DuckDB:{" "}
+              Data:{" "}
               <strong className="text-[var(--text-primary)]">
                 {healthData
-                  ? `${healthData.total_shipments.toLocaleString()} journeys · ${healthData.total_stages.toLocaleString()} stages`
+                  ? `${healthData.total_shipments.toLocaleString()} trips · ${healthData.total_stages.toLocaleString()} stages`
                   : "Disconnected"}
               </strong>
             </span>
           </div>
 
-          <div className="hidden xl:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3" title="Calibration error of the late-arrival probability; lower is better">
+          <div className="hidden xl:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3" title="Average squared error of the late-arrival probability (Brier score) on trips the model had not seen. 0 is perfect.">
             <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-primary)]" aria-hidden="true" />
             <span>
-              Late-risk model:{" "}
+              Late-risk error:{" "}
               <strong className="text-[var(--text-primary)]">
-                {healthData ? `Brier ${healthData.brier_score.toFixed(3)}` : "Disconnected"}
+                {healthData ? healthData.brier_score.toFixed(3) : "Disconnected"}
               </strong>
             </span>
           </div>
@@ -602,14 +598,10 @@ export default function DashboardPage() {
 
       {/* Dynamic Operational Breadcrumbs */}
       <div className="px-4 sm:px-6 py-1.5 bg-[var(--surface-header)] border-b border-[var(--border-subtle)] text-xs font-mono text-[var(--text-muted)] flex items-center gap-1.5 overflow-x-auto whitespace-nowrap shrink-0">
-        <span className="hidden sm:inline text-[var(--text-secondary)]">Workspace</span>
-        <span className="hidden sm:inline">/</span>
-        <span className="hidden sm:inline text-[var(--text-secondary)]">Corridors</span>
-        <span className="hidden sm:inline">/</span>
         <span className="hidden sm:inline text-[var(--text-primary)] font-semibold">
           {selectedShipment
             ? formatRoute(selectedShipment.origin_name, selectedShipment.destination_name)
-            : "Corridor Transit"}
+            : "No trip selected"}
         </span>
         <span className="hidden sm:inline">/</span>
         <span className="text-[var(--text-primary)] font-bold">
@@ -653,7 +645,7 @@ export default function DashboardPage() {
       >
         {/* Column 1: Cohort Explorer (3 Cols) */}
         <section
-          aria-label="Active shipment cohorts"
+          aria-label="Shipments"
           className={`lg:col-span-3 min-h-0 border-r border-[var(--border-subtle)] bg-[var(--surface-subtle)] flex flex-col ${
             mobileTab === "COHORTS" ? "flex" : "hidden lg:flex"
           }`}
@@ -668,7 +660,7 @@ export default function DashboardPage() {
 
         {/* Column 2: Cascade Timeline DAG & Quantile Cones (5 Cols) */}
         <section
-          aria-label="Cascade directed acyclic graph and dynamic arrival uncertainty cones"
+          aria-label="Forecast for the selected trip"
           className={`lg:col-span-5 min-h-0 border-r border-[var(--border-subtle)] flex flex-col bg-[var(--surface-base)] ${
             mobileTab === "CASCADE" ? "flex" : "hidden lg:flex"
           }`}
@@ -711,7 +703,7 @@ export default function DashboardPage() {
 
         {/* Column 3: Explainability & What-If Simulation Panel (4 Cols) */}
         <section
-          aria-label="TreeSHAP attribution and counterfactual scenario simulator"
+          aria-label="Explanation and simulator"
           className={`lg:col-span-4 min-h-0 flex flex-col bg-[var(--surface-subtle)] ${
             mobileTab === "ATTRIBUTION" ? "flex" : "hidden lg:flex"
           }`}
@@ -732,7 +724,7 @@ export default function DashboardPage() {
               }`}
             >
               <BarChartHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>TreeSHAP Attribution</span>
+              <span>Why this forecast</span>
             </button>
             <button
               type="button"
@@ -748,7 +740,7 @@ export default function DashboardPage() {
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>What-If Simulator</span>
+              <span>What if</span>
             </button>
           </div>
 
@@ -782,7 +774,7 @@ export default function DashboardPage() {
         <div className="lg:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex flex-col justify-end">
           <div className="bg-[var(--surface-header)] border-t border-[var(--border-default)] p-6 rounded-t-2xl space-y-4 max-h-[80vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[var(--border-subtle)]">
-              <span className="font-bold text-sm text-[var(--text-primary)]">System Telemetry & Controls</span>
+              <span className="font-bold text-sm text-[var(--text-primary)]">System status</span>
               <button
                 type="button"
                 onClick={() => setIsMobileMenuOpen(false)}
@@ -794,7 +786,7 @@ export default function DashboardPage() {
             </div>
             <div className="space-y-3 text-xs font-mono">
               <div className="flex items-center justify-between p-2 rounded bg-[var(--surface-subtle)]">
-                <span className="text-[var(--text-muted)]">Cascade ML Engine</span>
+                <span className="text-[var(--text-muted)]">Forecasts</span>
                 <span
                   className={`font-semibold flex items-center gap-1.5 ${
                     isBackendOnline ? "text-[var(--risk-low)]" : "text-[var(--risk-critical)]"
@@ -809,17 +801,17 @@ export default function DashboardPage() {
                 </span>
               </div>
               <div className="flex items-center justify-between p-2 rounded bg-[var(--surface-subtle)]">
-                <span className="text-[var(--text-muted)]">DuckDB Telemetry</span>
+                <span className="text-[var(--text-muted)]">Data</span>
                 <span className="text-[var(--text-primary)] font-semibold">
                   {healthData
-                    ? `${healthData.total_shipments} Trips / ${healthData.total_stages} Stages`
+                    ? `${healthData.total_shipments} trips / ${healthData.total_stages} stages`
                     : "Disconnected"}
                 </span>
               </div>
               <div className="flex items-center justify-between p-2 rounded bg-[var(--surface-subtle)]">
-                <span className="text-[var(--text-muted)]">Late-risk model</span>
+                <span className="text-[var(--text-muted)]">Late-risk error</span>
                 <span className="text-[var(--text-primary)] font-semibold">
-                  {healthData ? `Brier ${healthData.brier_score.toFixed(3)}` : "Disconnected"}
+                  {healthData ? healthData.brier_score.toFixed(3) : "Disconnected"}
                 </span>
               </div>
             </div>
@@ -829,7 +821,7 @@ export default function DashboardPage() {
 
       {/* Sticky Bottom Tab Bar for Mobile (< lg) */}
       <nav
-        aria-label="Mobile workspace view switcher"
+        aria-label="Switch view"
         className="lg:hidden sticky bottom-[var(--consent-height,0px)] z-30 border-t border-[var(--border-default)] bg-[var(--surface-header)] px-2 py-1.5 flex items-center justify-around shadow-lg"
       >
         <button
@@ -843,7 +835,7 @@ export default function DashboardPage() {
           }`}
         >
           <Truck className="w-4 h-4" aria-hidden="true" />
-          <span>Cohorts</span>
+          <span>Trips</span>
         </button>
         <button
           type="button"
@@ -856,7 +848,7 @@ export default function DashboardPage() {
           }`}
         >
           <Layers className="w-4 h-4" aria-hidden="true" />
-          <span>Cascade DAG</span>
+          <span>Forecast</span>
         </button>
         <button
           type="button"
@@ -869,7 +861,7 @@ export default function DashboardPage() {
           }`}
         >
           <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
-          <span>XAI &amp; Sim</span>
+          <span>Why &amp; what if</span>
         </button>
       </nav>
 
@@ -885,9 +877,9 @@ export default function DashboardPage() {
           </a>
         </div>
         <div className="flex items-center gap-2 whitespace-nowrap">
-          <span>Out-of-time validation</span>
+          <span>Tested on later trips the model had not seen</span>
           <span aria-hidden="true">&bull;</span>
-          <span className="text-[var(--text-secondary)] font-semibold">Trip model + stage cascade · LightGBM</span>
+          <span className="text-[var(--text-secondary)] font-semibold">LightGBM</span>
         </div>
       </footer>
     </div>

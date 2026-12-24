@@ -47,7 +47,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
     return (
       <div className="flex flex-col items-center justify-center p-6 text-[var(--text-muted)] gap-2 h-48">
         <div className="w-6 h-6 border-2 border-[var(--text-primary)] border-t-transparent rounded-full animate-spin" />
-        <span className="text-xs font-mono">Calculating TreeSHAP stage attributions...</span>
+        <span className="text-xs font-mono">Working out the explanation...</span>
       </div>
     );
   }
@@ -56,7 +56,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
     return (
       <div className="text-center py-12 text-xs text-[var(--text-muted)]">
         <Info className="w-6 h-6 mx-auto mb-2 text-[var(--text-muted)]" aria-hidden="true" />
-        <span>No XAI explanation available for this stage.</span>
+        <span>No explanation is available for this stage.</span>
       </div>
     );
   }
@@ -75,31 +75,31 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
   // Build true cumulative waterfall steps
   const steps = [
     {
-      name: "Upstream Inherited Delay",
+      name: "Delay so far",
       delta: upstream_inherited_delay_hours,
-      desc: "Accumulated delay memory, velocity, and upstream dwell z-score",
+      desc: "How late the truck already was, and how fast the delay was growing",
     },
     {
-      name: "Hub & Queue Congestion",
+      name: "Hub load",
       delta: hub_congestion_hours,
-      desc: "Rolling 24h arrival density, queue utilization proxy, and congestion x dwell",
+      desc: "Trucks that reached this hub in the last 24 hours, compared with a busy day",
     },
     {
-      name: "Dispatch Timing",
+      name: "Time of day",
       delta: schedule_cutoff_hours,
-      desc: "Wait for the next wave of departures, time of day, and weekend arrival",
+      desc: "When the stage starts, how long until most trucks leave, and weekends",
     },
     {
-      name: "Route & Resistance Dynamics",
+      name: "Route history",
       delta: route_resistance_hours,
-      desc: "Route historical delay rate, duration CV, and carrier reliability",
+      desc: "How this leg, hub, route and vehicle type ran on past trips",
     },
     ...(activeSeq > inspectionHorizon
       ? [
           {
-            name: "Trip-Level Adjustment",
+            name: "Fit to the whole trip",
             delta: trip_adjustment_hours,
-            desc: "Fits this stage to the whole-trip arrival forecast and any time already elapsed",
+            desc: "Makes the stages add up to the arrival forecast, including time already spent",
           },
         ]
       : []),
@@ -127,7 +127,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
   return (
     <div
       role="region"
-      aria-label="Additive TreeSHAP attribution waterfall breakdown for stage duration residual"
+      aria-label="What moves this stage earlier or later"
       className={`flex flex-col gap-4 font-sans text-xs relative transition-opacity duration-200 ${
         isLoading ? "opacity-60 pointer-events-none" : "opacity-100"
       }`}
@@ -144,11 +144,11 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-                TreeSHAP Attribution (Stage {activeSeq})
+                Why stage {activeSeq} takes this long
               </h3>
               {isSimulated && (
                 <span className="px-1.5 py-0.5 text-xs font-mono font-bold rounded bg-[var(--surface-subtle)] text-[var(--text-primary)] border border-[var(--border-focus)]">
-                  Simulated Scenario Active
+                  Scenario
                 </span>
               )}
             </div>
@@ -160,19 +160,19 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
           </div>
         </div>
         <div className="text-xs font-mono text-right">
-          <span className="text-[var(--text-muted)]">Base: {base_value_hours.toFixed(2)}h → </span>
+          <span className="text-[var(--text-muted)]">Usual {formatDelayHours(base_value_hours).formatted} → </span>
           {isRealized && activeShap.realized_residual_hours != null ? (
             <span className="inline-flex items-center gap-1.5 font-bold">
               <span className={formatDelayHours(activeShap.realized_residual_hours).colorClass}>
-                Realized: {formatDelayHours(activeShap.realized_residual_hours).formatted}
+                Actual: {formatDelayHours(activeShap.realized_residual_hours).formatted}
               </span>
               <span className="text-xs text-[var(--text-secondary)] font-normal">
-                (Model Exp: {predResidualFmt.formatted})
+                (expected {predResidualFmt.formatted})
               </span>
             </span>
           ) : (
             <span className={`font-bold ${predResidualFmt.colorClass}`}>
-              {isRealized ? "Realized: " : "Pred: "}{predResidualFmt.formatted}
+              {isRealized ? "Actual: " : "Expected: "}{predResidualFmt.formatted}
             </span>
           )}
         </div>
@@ -223,13 +223,13 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
               <span className="font-semibold uppercase tracking-wider">Effect on stage duration (hours)</span>
               <span className="text-[var(--risk-critical)]">pushes later →</span>
             </div>
-            <Row label={isRealized ? "Model baseline" : "Baseline (typical stage)"} value={base_value_hours} />
+            <Row label="Usual overrun for this kind of stage" value={base_value_hours} />
             {waterfallBars.map((bar) => (
               <Row key={bar.name} label={bar.name} desc={bar.desc} value={bar.delta} />
             ))}
             <Row
               strong
-              label={isRealized ? "Realized stage result" : "Predicted stage result"}
+              label={isRealized ? "Actual, against typical" : "Expected, against typical"}
               value={finalVal}
             />
             {isRealized && activeShap.realized_residual_hours != null && (
@@ -242,7 +242,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
       {/* Top Individual Feature Drivers */}
       <div>
         <h4 className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider mb-2 font-mono">
-          Top Local Feature Drivers (TreeSHAP)
+          Biggest single factors
         </h4>
         <div className="grid grid-cols-2 gap-2">
           {top_features.map((feat, i) => {

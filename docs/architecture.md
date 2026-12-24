@@ -85,7 +85,7 @@ flowchart TD
   - `CohortExplorer`: Filterable list of active shipments with risk tiers (LOW, ELEVATED, CRITICAL).
   - `CascadeTimelineDAG`: Connected node-edge DAG with $P_{10}\text{--}P_{90}$ uncertainty fan, $\alpha_k$ multipliers, and interactive horizon selector ($s \in \{1, 2, 3, 4\}$).
   - `ShapWaterfallPanel`: Cumulative floating waterfall chart visualizing additive hour contributions by category.
-  - `WhatIfSimulator`: Real-time interactive sliders adjusting hub congestion, hub dwell, and transit speed.
+  - `WhatIfSimulator`: Real-time interactive sliders for extra time at hubs and driving speed. Hub load can be changed through the API only, because its measured effect is a few minutes.
   - `StateBanner`: Global operational status banner covering offline, slow network, and system states.
 
 ---
@@ -99,7 +99,7 @@ flowchart TD
     subgraph DashboardView ["Main Workspace (/)"]
         PANEL_COHORT["Panel 1: Cohort & Route Explorer\n- Search & Filter (Status, Risk Tier, Carrier)\n- Live Shipment Selector"]
         PANEL_DAG["Panel 2: Stage Cascade DAG & Timeline\n- Inspection Horizon Selector (s in 1..4)\n- Connected Nodes & Edges\n- P10..P90 Uncertainty Fan\n- Amplification Indicators (alpha_k)"]
-        PANEL_SIM["Panel 3: Attributions & Simulator\n- Cumulative TreeSHAP Waterfall\n- 4 Operational Buckets\n- What-If Sliders (Congestion, Dwell, Speed)\n- Dynamic Cascade Re-projection"]
+        PANEL_SIM["Panel 3: Attributions & Simulator\n- Cumulative TreeSHAP Waterfall\n- 4 Operational Buckets\n- What-If Sliders (Hub Time, Speed)\n- Dynamic Cascade Re-projection"]
         
         PANEL_COHORT -->|Select Shipment| PANEL_DAG
         PANEL_DAG -->|Inspect Stage| PANEL_SIM

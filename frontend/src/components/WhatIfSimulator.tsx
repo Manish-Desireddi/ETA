@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { Sliders, RotateCcw, Warehouse, Clock, Gauge, Play } from "lucide-react";
+import { Sliders, RotateCcw, Clock, Gauge, Play } from "lucide-react";
 import { formatDelayHours, formatShipmentId, formatFeedTime } from "../lib/formatters";
 
 export interface SimulationResult {
@@ -17,7 +17,7 @@ export interface SimulationResult {
   delta_delay_hours: number;
   delta_breach_probability: number;
   simulated_risk_tier?: string;
-  effects: { load_doubling: MeasuredEffect; carry: Record<"DWELL" | "TRANSIT", MeasuredEffect> };
+  effects: { carry: Record<"DWELL" | "TRANSIT", MeasuredEffect> };
 }
 
 interface MeasuredEffect {
@@ -27,12 +27,10 @@ interface MeasuredEffect {
   n_stages: number;
 }
 
-const toMinutes = (hours: number) => (hours * 60).toFixed(1);
 
 interface WhatIfSimulatorProps {
   shipmentId: string;
   onSimulate: (params: {
-    congestionMult: number;
     dwellOffset: number;
     speedMult: number;
     targetStageSeq?: number;
@@ -53,26 +51,23 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
   selectedStageSeq = 3,
   remainingDwellStages,
 }) => {
-  const [congestionMult, setCongestionMult] = useState(1.0);
   const [dwellOffset, setDwellOffset] = useState(0.0);
   const [speedMult, setSpeedMult] = useState(1.0);
   const [simResult, setSimResult] = useState<SimulationResult | null>(null);
 
   // Cross-shipment hygiene: reset sliders and simulated results when selected shipment or horizon changes
   useEffect(() => {
-    setCongestionMult(1.0);
     setDwellOffset(0.0);
     setSpeedMult(1.0);
     setSimResult(null);
   }, [shipmentId, inspectionHorizon]);
 
   const noDwellLeft = remainingDwellStages === 0;
-  const isDefault = congestionMult === 1.0 && dwellOffset === 0.0 && speedMult === 1.0;
+  const isDefault = dwellOffset === 0.0 && speedMult === 1.0;
   const pct = (v: number) => `${(v * 100).toFixed(v >= 0.995 || v < 0.1 ? 1 : 0)}%`;
 
   const handleApply = async () => {
     const res = await onSimulate({
-      congestionMult,
       dwellOffset,
       speedMult,
       targetStageSeq: selectedStageSeq,
@@ -83,7 +78,6 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
   };
 
   const handleReset = () => {
-    setCongestionMult(1.0);
     setDwellOffset(0.0);
     setSpeedMult(1.0);
     setSimResult(null);
@@ -98,10 +92,10 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
           <Sliders className="w-4 h-4 text-[var(--text-primary)] shrink-0" aria-hidden="true" />
           <div>
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-              What-If Disruption Simulator
+              What if things change?
             </h3>
             <span className="text-xs font-mono text-[var(--text-muted)]">
-              Horizon s={inspectionHorizon} &bull; Perturbation Cascade
+              Changes the stages after stage {inspectionHorizon}
             </span>
           </div>
         </div>
@@ -112,50 +106,13 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
           className="flex items-center gap-1.5 text-xs font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors px-2.5 py-1 rounded-md bg-[var(--surface-subtle)] border border-[var(--border-default)] hover:border-[var(--border-focus)] focus-visible:ring-2 focus-visible:ring-[var(--border-focus)] disabled:opacity-50"
         >
           <RotateCcw className="w-3 h-3" aria-hidden="true" />
-          Reset Defaults
+          Reset
         </button>
       </div>
 
       {/* Sliders Grid */}
       <div className="space-y-3.5">
-        {/* Slider 1: Congestion */}
-        <div className="bg-[var(--surface-subtle)] p-3.5 rounded-xl border border-[var(--border-subtle)]">
-          <div className="flex items-center justify-between text-xs mb-1">
-            <label
-              htmlFor="congestion-slider"
-              className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5"
-            >
-              <Warehouse className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" aria-hidden="true" />
-              Downstream Sort Hub Congestion
-            </label>
-            <span className="font-mono font-bold text-[var(--text-primary)]">{congestionMult.toFixed(1)}x Density</span>
-          </div>
-          <p id="congestion-slider-hint" className="text-xs text-[var(--text-muted)] mb-2.5">
-            {noDwellLeft
-              ? "No hub stops left after this horizon, so hub load cannot change the arrival"
-              : "More or fewer trucks arriving at the remaining hubs than usual"}
-          </p>
-          <input
-            id="congestion-slider"
-            type="range"
-            min="0.5"
-            max="3.0"
-            step="0.1"
-            value={congestionMult}
-            onChange={(e) => setCongestionMult(parseFloat(e.target.value))}
-            disabled={noDwellLeft}
-            aria-label="Downstream sort hub arrival density multiplier"
-            aria-describedby="congestion-slider-hint"
-            className="w-full accent-[var(--accent-primary)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed h-1.5 rounded-lg bg-[var(--surface-card)]"
-          />
-          <div className="flex justify-between text-xs font-mono text-[var(--text-muted)] mt-1">
-            <span>0.5x (Quiet hub)</span>
-            <span>1.0x (Normal)</span>
-            <span>3.0x (Backlog)</span>
-          </div>
-        </div>
-
-        {/* Slider 2: Inbound Dwell Offset */}
+        {/* Slider 1: hub stops */}
         <div className="bg-[var(--surface-subtle)] p-3.5 rounded-xl border border-[var(--border-subtle)]">
           <div className="flex items-center justify-between text-xs mb-1">
             <label
@@ -163,7 +120,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
               className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5"
             >
               <Clock className="w-3.5 h-3.5 text-[var(--risk-elevated)] shrink-0" aria-hidden="true" />
-              Dwell Offset (each remaining hub dwell stage)
+              Extra time at each remaining hub
             </label>
             <span className="font-mono font-bold text-[var(--risk-elevated)]">
               {dwellOffset > 0 ? `+${dwellOffset.toFixed(1)}h` : `${dwellOffset.toFixed(1)}h`}
@@ -171,8 +128,8 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
           </div>
           <p id="dwell-slider-hint" className="text-xs text-[var(--text-muted)] mb-2.5">
             {noDwellLeft
-              ? "No hub stops left after this horizon, so there is no dwell to change"
-              : "Extra or saved time at each remaining hub, such as a sorting delay or a missed dispatch"}
+              ? "No hub stops are left on this trip"
+              : "Time added or saved at every stop, such as a sorting delay or a missed departure"}
           </p>
           <input
             id="dwell-slider"
@@ -183,18 +140,18 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             value={dwellOffset}
             onChange={(e) => setDwellOffset(parseFloat(e.target.value))}
             disabled={noDwellLeft}
-            aria-label="Hub inbound dwell offset in hours"
+            aria-label="Extra hours at each remaining hub"
             aria-describedby="dwell-slider-hint"
             className="w-full accent-[var(--risk-elevated)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed h-1.5 rounded-lg bg-[var(--surface-card)]"
           />
           <div className="flex justify-between text-xs font-mono text-[var(--text-muted)] mt-1">
-            <span>-2.0h (Fast-Track Sort)</span>
-            <span>0.0h (Baseline)</span>
-            <span>+8.0h (Shift Rollover)</span>
+            <span>2h faster</span>
+            <span>No change</span>
+            <span>8h slower</span>
           </div>
         </div>
 
-        {/* Slider 3: Transit Speed */}
+        {/* Slider 2: driving speed */}
         <div className="bg-[var(--surface-subtle)] p-3.5 rounded-xl border border-[var(--border-subtle)]">
           <div className="flex items-center justify-between text-xs mb-1">
             <label
@@ -202,9 +159,9 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
               className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5"
             >
               <Gauge className="w-3.5 h-3.5 text-[var(--risk-low)] shrink-0" aria-hidden="true" />
-              Highway Linehaul Velocity Multiplier
+              Driving speed
             </label>
-            <span className="font-mono font-bold text-[var(--risk-low)]">{speedMult.toFixed(2)}x Speed</span>
+            <span className="font-mono font-bold text-[var(--risk-low)]">{Math.round(speedMult * 100)}%</span>
           </div>
           <p className="text-xs text-[var(--text-muted)] mb-2.5">
             Faster or slower driving on the remaining legs, such as traffic, weather or road works
@@ -217,13 +174,13 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             step="0.05"
             value={speedMult}
             onChange={(e) => setSpeedMult(parseFloat(e.target.value))}
-            aria-label="Highway linehaul speed multiplier"
+            aria-label="Driving speed against normal"
             className="w-full accent-[var(--risk-low)] cursor-pointer h-1.5 rounded-lg bg-[var(--surface-card)]"
           />
           <div className="flex justify-between text-xs font-mono text-[var(--text-muted)] mt-1">
-            <span>0.50x (Corridor Bottleneck)</span>
-            <span>1.00x (Nominal)</span>
-            <span>1.50x (Green-Wave Linehaul)</span>
+            <span>Half speed</span>
+            <span>Normal</span>
+            <span>1.5x speed</span>
           </div>
         </div>
       </div>
@@ -238,12 +195,12 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
         {isSimulating ? (
           <>
             <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
-            <span>Calculating ML Counterfactual Rollout...</span>
+            <span>Calculating...</span>
           </>
         ) : (
           <>
             <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-            <span>{isDefault ? "Move a slider to simulate" : "Simulate disruption"}</span>
+            <span>{isDefault ? "Move a slider to start" : "Show the effect"}</span>
           </>
         )}
       </button>
@@ -263,10 +220,10 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
 
           <div className="grid grid-cols-[auto_1fr_1fr] gap-x-3 gap-y-2 text-sm items-baseline">
             <span />
-            <span className="text-xs uppercase text-[var(--text-muted)] font-semibold">Baseline</span>
+            <span className="text-xs uppercase text-[var(--text-muted)] font-semibold">Forecast</span>
             <span className="text-xs uppercase text-[var(--text-muted)] font-semibold">Scenario</span>
 
-            <span className="text-xs text-[var(--text-muted)]">Delay (P50)</span>
+            <span className="text-xs text-[var(--text-muted)]">Delay</span>
             <span className={`font-mono ${formatDelayHours(simResult.baseline_p50_delay_hours).colorClass}`}>
               {formatDelayHours(simResult.baseline_p50_delay_hours).formatted}
             </span>
@@ -278,7 +235,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             <span className="font-mono text-[var(--text-secondary)]">{pct(simResult.baseline_sla_breach_probability)}</span>
             <span className="font-mono font-bold text-[var(--text-primary)]">{pct(simResult.simulated_sla_breach_probability)}</span>
 
-            <span className="text-xs text-[var(--text-muted)]">Arrival (P50)</span>
+            <span className="text-xs text-[var(--text-muted)]">Arrival</span>
             <span className="font-mono text-xs text-[var(--text-secondary)]">{formatFeedTime(simResult.baseline_p50_eta_ts)}</span>
             <span className="font-mono text-xs font-bold text-[var(--text-primary)]">{formatFeedTime(simResult.simulated_p50_eta_ts)}</span>
           </div>
@@ -301,11 +258,9 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             </span>
           </div>
           <p className="text-xs text-[var(--text-muted)]">
-            Speed and extra dwell are arithmetic. Hub load and knock-on delay are measured on{" "}
-            {simResult.effects.load_doubling.n_stages.toLocaleString()} past hub stops: doubling the load changes a stop by{" "}
-            {toMinutes(simResult.effects.load_doubling.hours)} min (95% range {toMinutes(simResult.effects.load_doubling.low)} to{" "}
-            {toMinutes(simResult.effects.load_doubling.high)}), and later stages keep almost all of an added delay. These are
-            past patterns, not controlled tests.
+            Speed and stop times are arithmetic. On {simResult.effects.carry.TRANSIT.n_stages.toLocaleString()} past legs, almost
+            all of an earlier delay was still there at the end, so later stages barely win it back here. Busier hubs added
+            only minutes, so there is no slider for them.
           </p>
         </div>
       )}

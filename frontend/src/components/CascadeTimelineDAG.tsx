@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import {
   ArrowRight,
   AlertCircle,
@@ -35,6 +35,8 @@ const TIER_WORD: Record<string, string> = {
   LOW: "Low",
   "NO RISK": "On time",
 };
+
+const STATUS_WORD: Record<string, string> = { COMPLETED: "Done", CURRENT: "Last finished", PREDICTED: "Ahead" };
 
 export interface StageDetail {
   stage_id: string;
@@ -127,11 +129,17 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
   routeErrorHours,
 }) => {
   const activeData = cascadeData || data || null;
+  const scrollRef = useRef<HTMLElement>(null);
+  const tripId = activeData?.shipment.shipment_id;
+  useEffect(() => {
+    scrollRef.current?.scrollTo(0, 0);
+  }, [tripId]);
+
   if (isLoading && !activeData) {
     return (
       <div className="flex flex-col items-center justify-center h-full bg-[var(--surface-base)] p-8 text-[var(--text-muted)] gap-3">
         <div className="w-7 h-7 border-2 border-[var(--text-primary)] border-t-transparent rounded-full animate-spin" />
-        <span className="text-xs font-mono">Rolling out stage-cascade dynamic projections...</span>
+        <span className="text-xs font-mono">Calculating the forecast...</span>
       </div>
     );
   }
@@ -140,9 +148,9 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
     return (
       <div className="flex flex-col items-center justify-center h-full bg-[var(--surface-base)] p-8 text-[var(--text-muted)] text-center">
         <Layers className="w-10 h-10 mb-3 text-[var(--text-muted)]" aria-hidden="true" />
-        <span className="text-sm font-semibold text-[var(--text-secondary)]">No Shipment Selected</span>
+        <span className="text-sm font-semibold text-[var(--text-secondary)]">No trip selected</span>
         <span className="text-xs text-[var(--text-muted)] mt-1 max-w-sm">
-          Select a shipment from the cohort explorer to inspect its stage-by-stage DAG timeline.
+          Choose a trip from the list to see its forecast.
         </span>
       </div>
     );
@@ -166,8 +174,9 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
 
   return (
     <section
-      aria-label="Stage Cascade Timeline and DAG"
-      className={`flex flex-col h-full min-h-0 bg-[var(--surface-base)] overflow-hidden relative transition-opacity duration-200 ${
+      ref={scrollRef}
+      aria-label="Trip forecast"
+      className={`h-full min-h-0 bg-[var(--surface-base)] overflow-y-auto relative transition-opacity duration-200 ${
         isLoading ? "opacity-60 pointer-events-none" : "opacity-100"
       }`}
     >
@@ -176,10 +185,10 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
           <div className="h-full bg-[var(--text-primary)] animate-pulse w-full" />
         </div>
       )}
-      {/* Pinned summary: route, breach risk gauge, ETA, horizon */}
-      <div className="p-4 border-b border-[var(--border-default)] bg-[var(--surface-subtle)] shrink-0 space-y-3">
-        {scenario && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--risk-elevated-border)] bg-[var(--risk-elevated-bg)] text-xs">
+      {/* Stays in view while scrolling, so a scenario is never mistaken for the forecast */}
+      {scenario && (
+        <div className="sticky top-0 z-20 bg-[var(--surface-subtle)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-[var(--risk-elevated-border)] bg-[var(--risk-elevated-bg)] text-xs">
             <p className="flex-1 basis-56">
               <strong className="text-[var(--risk-elevated)]">Scenario, not the forecast.</strong> {scenario.changes}. The forecast
               is {formatDelayHours(scenario.forecastDelayHours).statusText}, arriving {formatFeedTime(scenario.forecastEtaTs)}.
@@ -192,7 +201,10 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
               Back to forecast
             </button>
           </div>
-        )}
+        </div>
+      )}
+      {/* Summary: route, late risk, arrival and forecast point */}
+      <div className="p-4 border-b border-[var(--border-default)] bg-[var(--surface-subtle)] space-y-3">
         <div>
           <h2
             className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2 flex-wrap"
@@ -283,7 +295,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
             </div>
             <div
               role="radiogroup"
-              aria-label="Select inspection horizon"
+              aria-label="Forecast as of end of stage"
               className="flex flex-wrap items-center gap-1 bg-[var(--surface-base)] p-1 rounded-lg border border-[var(--border-default)] max-w-full"
             >
               {horizons.map((h) => {
@@ -309,7 +321,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
             </div>
           </div>
           <p className="text-xs text-[var(--text-muted)]">
-            Stages up to {activeData.inspection_stage} are treated as observed; stages after it are predicted. Inspecting stage {selectedStageSeq}.
+            Later stages are predicted.
             {runningSeq !== null && ` Stage ${runningSeq} has been running for ${elapsedHours.toFixed(1)}h, which the forecast accounts for.`}
           </p>
         </div>
@@ -317,8 +329,8 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
 
       <div
         role="region"
-        aria-label="Supply chain stage cascade directed acyclic graph"
-        className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3"
+        aria-label="Stages"
+        className="p-4 space-y-3"
       >
         {/* Cumulative delay timeline: where the delay builds up */}
         {(() => {
@@ -326,8 +338,8 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
           return (
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-base)] p-3">
               <div className="flex items-center justify-between text-xs mb-2">
-                <span className="uppercase tracking-wider font-semibold text-[var(--text-muted)]">Cumulative delay by stage</span>
-                <span className="text-[var(--text-muted)]">solid = observed · hatched = predicted</span>
+                <span className="uppercase tracking-wider font-semibold text-[var(--text-muted)]">Delay building up</span>
+                <span className="text-[var(--text-muted)]">solid = happened · hatched = predicted</span>
               </div>
               <div className="flex items-stretch gap-1.5 overflow-x-auto pb-1" role="list">
                 {stages.map((st) => {
@@ -373,9 +385,6 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
           <span className="uppercase tracking-wider font-semibold">Stages</span>
-          <span title="α is how much upstream delay carries into a stage: below 1 it is absorbed by slack, above 1 it is amplified">
-            α = delay carry-over (&lt;1 absorbed, &gt;1 amplified)
-          </span>
         </div>
 
         {stages.map((stage, idx) => {
@@ -389,10 +398,10 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
           const alpha = isAheadOrRecovering ? Math.min(stage.alpha_k, 0.85) : stage.alpha_k;
           const alphaLabel =
             isAheadOrRecovering || alpha < 0.95
-              ? "Absorbed"
+              ? "Delay shrank"
               : alpha > 1.20
-              ? "Amplified"
-              : "Passed on";
+              ? "Delay grew"
+              : "Delay unchanged";
           const alphaBadgeColor =
             isAheadOrRecovering || alpha < 0.95
               ? "bg-[var(--risk-low-bg)] text-[var(--risk-low)] border-[var(--risk-low-border)]"
@@ -417,7 +426,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                 type="button"
                 onClick={() => onSelectStage(stage.stage_sequence)}
                 aria-pressed={isSelected}
-                aria-label={`Stage ${stage.stage_sequence}: ${stage.stage_name}, status ${stage.status}, alpha multiplier ${alpha.toFixed(2)}`}
+                aria-label={`Stage ${stage.stage_sequence}: ${stage.stage_name}, status ${stage.status}, ${alphaLabel.toLowerCase()}`}
                 className={`w-full text-left p-3 rounded-xl border transition-all cursor-pointer relative z-10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)] ${
                   isSelected
                     ? "bg-[var(--surface-subtle)] border-[var(--border-focus)] shadow-lg ring-1 ring-[var(--border-focus)]"
@@ -445,7 +454,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                       <h3 className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5 flex-wrap">
                         {stage.stage_name}
                         <span className="text-xs font-mono px-1.5 py-0.2 rounded bg-[var(--surface-subtle)] text-[var(--text-muted)] border border-[var(--border-subtle)] font-normal">
-                          {stage.stage_type}
+                          {stage.stage_type === "DWELL" ? "Stop" : "Driving"}
                         </span>
                         {stage.is_imputed_flag && (
                           <span
@@ -482,8 +491,8 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
 
                   {/* Status & Alpha Badge */}
                   <div className="flex items-center gap-1.5">
-                    <span title="α: share of upstream delay carried into this stage" className={`px-2 py-0.5 text-xs font-mono font-bold rounded-md border ${alphaBadgeColor}`}>
-                      α={alpha.toFixed(2)} ({alphaLabel})
+                    <span title={`Delay after this stage against the delay before it: ${alpha.toFixed(2)}x`} className={`px-2 py-0.5 text-xs font-mono font-bold rounded-md border ${alphaBadgeColor}`}>
+                      {alphaLabel}
                     </span>
                     <span
                       className={`px-2 py-0.5 text-xs font-bold rounded-md uppercase tracking-wider font-mono ${
@@ -494,7 +503,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                           : "bg-[var(--surface-base)] text-[var(--text-muted)] border border-[var(--border-default)]"
                       }`}
                     >
-                      {stage.stage_sequence === runningSeq ? `Running ${elapsedHours.toFixed(1)}h` : stage.status}
+                      {stage.stage_sequence === runningSeq ? `Running ${elapsedHours.toFixed(1)}h` : STATUS_WORD[stage.status] ?? stage.status}
                     </span>
                   </div>
                 </div>
@@ -507,7 +516,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                   </div>
                   <div>
                     <span className="text-[var(--text-muted)] block text-xs uppercase">
-                      {isPredicted ? "Pred (P50)" : "Realized"}
+                      {isPredicted ? "Expected" : "Actual"}
                     </span>
                     <span className={isPredicted ? "text-[var(--text-primary)] font-semibold" : "text-[var(--text-secondary)]"}>
                       {stage.actual_duration_hours.toFixed(1)}h

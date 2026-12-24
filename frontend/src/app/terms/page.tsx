@@ -115,17 +115,14 @@ export default function TermsPage() {
             <Sliders className="w-4 h-4 text-[var(--text-muted)]" /> 4. Counterfactual Simulation Model
           </h2>
           <p className="mb-2">
-            The What-If Simulator moves the remaining stages of a forecast. Speed and extra dwell are arithmetic; the other effects are averages measured on past trips, not the results of controlled tests:
+            The What-If Simulator moves the remaining stages of a forecast. Speed and stop times are arithmetic. How much of an added delay later stages win back is an average over past trips, not the result of a controlled test:
           </p>
           <ul className="list-disc pl-5 space-y-1.5 text-[var(--text-secondary)]">
             <li>
-              <strong className="text-[var(--text-primary)]">Hub Congestion Multiplier (0.5&times; &ndash; 3.0&times;):</strong> Changes each remaining hub stop by the amount past stops at the same hub changed when its 24-hour load was higher or lower. The measured effect is a few minutes, and may be zero.
+              <strong className="text-[var(--text-primary)]">Extra Time at Hubs (&minus;2.0h &ndash; +8.0h):</strong> Adds or removes this time at each remaining hub stop. A stop cannot become shorter than three minutes.
             </li>
             <li>
-              <strong className="text-[var(--text-primary)]">Hub Dwell Offset (&minus;2.0h &ndash; +8.0h):</strong> Adds or removes this time at each remaining hub stop. A stop cannot become shorter than three minutes.
-            </li>
-            <li>
-              <strong className="text-[var(--text-primary)]">Transit Speed Multiplier (0.5&times; &ndash; 1.5&times;):</strong> Scales the driving time of the remaining legs. For a leg already under way, only the unfinished part changes.
+              <strong className="text-[var(--text-primary)]">Driving Speed (0.5&times; &ndash; 1.5&times;):</strong> Scales the driving time of the remaining legs. For a leg already under way, only the unfinished part changes.
             </li>
           </ul>
         </section>

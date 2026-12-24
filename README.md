@@ -100,7 +100,7 @@ flowchart TD
         FastAPI["FastAPI High-Performance Engine (Port 8080)"]
         Concurrency["Thread-Safe DuckDB Read-Only Concurrency"]
         Endpoints["REST API (/shipments, /cascade, /simulate, /api/health)"]
-        Simulator["Counterfactual What-If Simulator (+/- Dwell, Congestion, Speed)"]
+        Simulator["Counterfactual What-If Simulator (Hub Time, Speed; Hub Load via API)"]
 
         Artifacts --> FastAPI
         DB --> Concurrency --> FastAPI
@@ -295,11 +295,14 @@ Open `http://localhost:3000` to interact with the CascadeETA Control Plane (Next
 
 ### 5.6 Automated Test Suite
 ```bash
-# Run pytest verification suite (74 tests)
+# Backend and model tests
 python -m pytest tests/ -v
+
+# UI tests in a real browser; starts both servers itself and uses your installed Chrome
+cd frontend && npm run build && npm run test:ui
 ```
 
-Every push to `main` and every pull request runs the full suite against the raw feed, the frontend type check and production build, an `npm audit` for high-severity issues, and a Docker build that must start and return a live forecast under Render's free-plan limits (`.github/workflows/ci.yml`). After each successful push, and once a day, `live-check.yml` confirms that the live site is healthy, runs the expected commit and can forecast, explain and simulate a trip. GitHub emails the repository owner when a run fails.
+Every push to `main` and every pull request runs the full suite against the raw feed, the frontend type check and production build, an `npm audit` for high-severity issues, browser tests of the dashboard against the real API, and a Docker build that must start and return a live forecast under Render's free-plan limits (`.github/workflows/ci.yml`). Every six hours, or when started by hand, `live-check.yml` confirms that the live site is healthy, runs the latest commit and can forecast, explain and simulate a trip. GitHub emails the repository owner when a run fails. It is not started by a push, so that Render can be set to deploy only after a commit's checks pass.
 
 ---
 
@@ -313,7 +316,7 @@ Every push to `main` and every pull request runs the full suite against the raw 
 ├── .env.example                        # Template Environment Variables
 ├── LICENSE                             # MIT License
 ├── .github/workflows/ci.yml            # Tests, Frontend Build, Docker Smoke Test
-├── .github/workflows/live-check.yml    # Daily and Post-Deploy Check of the Live Site
+├── .github/workflows/live-check.yml    # Six-Hourly Check of the Live Site
 ├── Dockerfile                          # Hugging Face Spaces Container Image
 ├── data/
 │   ├── eta.duckdb                      # DuckDB Time-Series Telemetry Store
@@ -325,6 +328,7 @@ Every push to `main` and every pull request runs the full suite against the raw 
 │       ├── technical_report.md         # Markdown Synchronization of Report
 │       └── benchmark_metrics.json      # Machine-Readable Benchmark Results
 ├── frontend/                           # Next.js 15 Presentation Control Plane
+│   ├── e2e/                            # Browser Tests (Playwright)
 │   ├── scripts/
 │   │   └── start-frontend.mjs          # Port 3000 to 3030 Auto-Failover Starter
 │   ├── src/

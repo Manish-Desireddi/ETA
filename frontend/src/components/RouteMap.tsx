@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Minus, Plus, RotateCcw } from "lucide-react";
 import type { ShipmentSummary } from "./CohortExplorer";
 import type { StageCascadeData } from "./CascadeTimelineDAG";
 import { apiFetch } from "../lib/api";
@@ -27,6 +28,11 @@ const PADDING = 44;
 const KM_PER_DEGREE = 111.2;
 /** Keeps a local round trip from being drawn as if it crossed a country. */
 const MIN_SPAN_KM = 40;
+const MAX_ZOOM = 32;
+const ZOOM_STEP = 2;
+const PAN_STEP = 60;
+/** A press that moves less than this is a click, not a drag. */
+const DRAG_PX = 4;
 
 const TIERS: { tier: string; label: string; color: string }[] = [
   { tier: "CRITICAL", label: "Critical", color: "var(--risk-critical)" },
@@ -69,6 +75,23 @@ function scaleBarKm(pxPerKm: number): number {
   return [5, 2, 1].map((m) => m * base).find((km) => km <= target) ?? base;
 }
 
+/** Zoom factor and the offset, in map units, of the zoomed picture. */
+interface Camera {
+  zoom: number;
+  x: number;
+  y: number;
+}
+const HOME: Camera = { zoom: 1, x: 0, y: 0 };
+
+/** Keeps at least half of the original picture on screen. */
+function clampCamera({ zoom, x, y }: Camera): Camera {
+  const z = Math.min(MAX_ZOOM, Math.max(1, zoom));
+  if (z === 1) return HOME;
+  const limitX = (WIDTH * z) / 2;
+  const limitY = (HEIGHT * z) / 2;
+  return { zoom: z, x: Math.min(limitX, Math.max(-limitX, x)), y: Math.min(limitY, Math.max(-limitY, y)) };
+}
+
 const inView = ([x, y]: Point) => x >= 0 && x <= WIDTH && y >= 0 && y <= HEIGHT;
 
 export const RouteMap: React.FC<RouteMapProps> = ({
@@ -81,6 +104,57 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   const [hubs, setHubs] = useState<Map<string, Hub> | null>(null);
   const [failed, setFailed] = useState(false);
   const [view, setView] = useState<"TRIP" | "FLEET">("TRIP");
+  const [camera, setCamera] = useState<Camera>(HOME);
+  const drag = useRef<{ x: number; y: number; from: Camera; moved: boolean } | null>(null);
+
+  const tripId = cascade?.shipment.shipment_id;
+  useEffect(() => {
+    if (view === "TRIP") setCamera(HOME);
+  }, [tripId, view]);
+
+  const zoomBy = (factor: number) =>
+    setCamera((c) => {
+      const zoom = Math.min(MAX_ZOOM, Math.max(1, c.zoom * factor));
+      const scale = zoom / c.zoom;
+      return clampCamera({ zoom, x: c.x * scale, y: c.y * scale });
+    });
+  const panBy = (dx: number, dy: number) => setCamera((c) => clampCamera({ ...c, x: c.x + dx, y: c.y + dy }));
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const action = {
+      "+": () => zoomBy(ZOOM_STEP),
+      "=": () => zoomBy(ZOOM_STEP),
+      "-": () => zoomBy(1 / ZOOM_STEP),
+      ArrowLeft: () => panBy(PAN_STEP, 0),
+      ArrowRight: () => panBy(-PAN_STEP, 0),
+      ArrowUp: () => panBy(0, PAN_STEP),
+      ArrowDown: () => panBy(0, -PAN_STEP),
+    }[e.key];
+    if (!action || (e.key.startsWith("Arrow") && camera.zoom === 1)) return;
+    e.preventDefault();
+    action();
+  };
+
+  const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (camera.zoom > 1) drag.current = { x: e.clientX, y: e.clientY, from: camera, moved: false };
+  };
+  const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    // The button was released outside the map.
+    if (e.buttons === 0) return endDrag();
+    const dx = e.clientX - d.x;
+    const dy = e.clientY - d.y;
+    if (!d.moved && Math.hypot(dx, dy) < DRAG_PX) return;
+    // Capturing only once it is a drag leaves plain clicks on trucks alone.
+    if (!d.moved) e.currentTarget.setPointerCapture(e.pointerId);
+    d.moved = true;
+    const unitsPerPx = WIDTH / e.currentTarget.getBoundingClientRect().width;
+    setCamera(clampCamera({ ...d.from, x: d.from.x + dx * unitsPerPx, y: d.from.y + dy * unitsPerPx }));
+  };
+  const endDrag = () => {
+    drag.current = null;
+  };
 
   useEffect(() => {
     let active = true;
@@ -124,7 +198,13 @@ export const RouteMap: React.FC<RouteMapProps> = ({
 
   const tripView = view === "TRIP" && trip !== null && trip.placed.length > 0;
   const all = hubs ? [...hubs.values()] : [];
-  const { project, pxPerKm } = fitProjection(tripView ? trip.placed : all.length ? all : [{ node_id: "", name: "", latitude: 0, longitude: 0 }]);
+  const base = fitProjection(tripView ? trip.placed : all.length ? all : [{ node_id: "", name: "", latitude: 0, longitude: 0 }]);
+  // Positions are zoomed but marker sizes are not, so crowded trucks move apart.
+  const pxPerKm = base.pxPerKm * camera.zoom;
+  const project = (h: Hub): Point => {
+    const [x, y] = base.project(h);
+    return [WIDTH / 2 + (x - WIDTH / 2) * camera.zoom + camera.x, HEIGHT / 2 + (y - HEIGHT / 2) * camera.zoom + camera.y];
+  };
   const barKm = scaleBarKm(pxPerKm);
 
   const note = tripView
@@ -141,7 +221,10 @@ export const RouteMap: React.FC<RouteMapProps> = ({
               key={key}
               type="button"
               aria-pressed={view === key}
-              onClick={() => setView(key)}
+              onClick={() => {
+                setView(key);
+                setCamera(HOME);
+              }}
               className={`min-h-7 px-2.5 rounded font-semibold cursor-pointer ${
                 view === key
                   ? "bg-[var(--accent-primary)] text-[var(--surface-base)]"
@@ -163,9 +246,37 @@ export const RouteMap: React.FC<RouteMapProps> = ({
           {cascade ? "None of this trip's hubs has a known position." : "Select a shipment to see its route."}
         </p>
       ) : (
+        <div className="relative">
+        <div role="group" aria-label="Zoom" className="absolute top-0 left-0 z-10 flex flex-col gap-1">
+          {([
+            ["Zoom in", Plus, () => zoomBy(ZOOM_STEP), camera.zoom >= MAX_ZOOM],
+            ["Zoom out", Minus, () => zoomBy(1 / ZOOM_STEP), camera.zoom <= 1],
+            ["Reset the map", RotateCcw, () => setCamera(HOME), camera.zoom === 1],
+          ] as const).map(([label, Icon, action, disabled]) => (
+            <button
+              key={label}
+              type="button"
+              aria-label={label}
+              title={label}
+              onClick={action}
+              disabled={disabled}
+              className="w-8 h-8 rounded-md flex items-center justify-center border border-[var(--border-default)] bg-[var(--surface-card)] text-[var(--text-primary)] disabled:opacity-40 cursor-pointer disabled:cursor-default"
+            >
+              <Icon className="w-4 h-4" aria-hidden="true" />
+            </button>
+          ))}
+        </div>
         <svg
           viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-          className="w-full h-auto"
+          className={`w-full h-auto select-none ${camera.zoom > 1 ? "cursor-grab active:cursor-grabbing" : ""}`}
+          // Touch keeps scrolling the page until the map is zoomed in and has something to pan.
+          style={{ touchAction: camera.zoom > 1 ? "none" : "auto" }}
+          tabIndex={0}
+          onKeyDown={onKeyDown}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
           role="group"
           aria-label={
             tripView
@@ -225,6 +336,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
           {view === "FLEET" &&
             trucks.groups.map(({ hub, trips }) => {
               const [x, y] = project(hub);
+              if (!inView([x, y])) return null;
               const top = trips[0];
               const selected = trips.some((t) => t.shipment_id === selectedShipmentId);
               const label = `${formatHubTitle(hub.name)}: ${trips.length === 1 ? "1 truck" : `${trips.length} trucks`}, highest risk ${
@@ -265,6 +377,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
             </text>
           </g>
         </svg>
+        </div>
       )}
 
       {hubs && view === "FLEET" && (
@@ -279,6 +392,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
       )}
       <p className="mt-2 text-xs text-[var(--text-muted)]">
         {tripView ? "Solid = driven, dashed = predicted. " : "Trucks are shown at the hub of their last finished stage. "}
+        {camera.zoom > 1 && "Drag to move the map. "}
         {note && `${note} `}
         Positions are approximate, from{" "}
         <a href="https://www.geonames.org" target="_blank" rel="noopener noreferrer" className="underline hover:text-[var(--text-primary)]">

@@ -64,7 +64,7 @@ export const StateBanner: React.FC<StateBannerProps> = ({
           <div className="flex items-center gap-2">
             <WifiOff className="w-4 h-4 text-[var(--risk-elevated)] shrink-0" />
             <span>
-              <strong>Network Disconnected:</strong> Running in offline mode with cached telemetry.
+              <strong>You are offline.</strong> This page shows the last data it loaded.
             </span>
           </div>
           {onRetry && (
@@ -85,7 +85,7 @@ export const StateBanner: React.FC<StateBannerProps> = ({
           <div className="flex items-center gap-2">
             <Clock className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
             <span>
-              <strong>High Latency (&gt;1,500ms):</strong> Simulating multi-stage cascade across distributed telemetry nodes.
+              <strong>Slow connection.</strong> The last forecast took longer than usual to load.
             </span>
           </div>
           {onDismiss && (
@@ -129,7 +129,7 @@ export const StateBanner: React.FC<StateBannerProps> = ({
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-[var(--risk-critical)] shrink-0" />
             <span>
-              <strong>Telemetry Sync Failure:</strong> {errorMessage || "Could not retrieve stage predictions."}
+              <strong>Something went wrong.</strong> {errorMessage || "The forecast could not be loaded."}
             </span>
           </div>
           {onRetry && (
@@ -139,7 +139,7 @@ export const StateBanner: React.FC<StateBannerProps> = ({
               className="px-2.5 py-1 bg-[var(--surface-card)] hover:bg-[var(--surface-hover)] text-[var(--text-primary)] rounded text-xs font-bold border border-[var(--border-default)] flex items-center gap-1.5 transition-colors focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
             >
               <RefreshCw className="w-3 h-3" />
-              Retry Request
+              Retry
             </button>
           )}
         </div>
@@ -150,7 +150,7 @@ export const StateBanner: React.FC<StateBannerProps> = ({
           <div className="flex items-center gap-2">
             <ShieldX className="w-4 h-4 text-[var(--risk-critical)] shrink-0" />
             <span>
-              <strong>Access Denied (HTTP 403):</strong> Fleet telemetry permissions required to modify this shipment corridor.
+              <strong>Access denied (403).</strong> The forecast service does not allow this request.
             </span>
           </div>
           {onDismiss && (
@@ -171,7 +171,7 @@ export const StateBanner: React.FC<StateBannerProps> = ({
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-[var(--risk-elevated)] shrink-0" />
             <span>
-              <strong>Session Expired (HTTP 401):</strong> Your operator session timed out. Please refresh credentials.
+              <strong>Not authorised (401).</strong> The forecast service did not accept this site&apos;s key.
             </span>
           </div>
           {onRetry && (
@@ -180,7 +180,7 @@ export const StateBanner: React.FC<StateBannerProps> = ({
               onClick={onRetry}
               className="px-2.5 py-1 bg-[var(--surface-card)] hover:bg-[var(--surface-hover)] text-[var(--text-primary)] rounded text-xs font-bold border border-[var(--border-default)] flex items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
             >
-              Re-authenticate
+              Retry
             </button>
           )}
         </div>
@@ -191,7 +191,7 @@ export const StateBanner: React.FC<StateBannerProps> = ({
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-[var(--risk-low)] shrink-0" />
             <span>
-              <strong>Counterfactual Applied:</strong> Downstream cascade re-projected across remaining stages.
+              <strong>Scenario applied.</strong> The remaining stages now show it.
             </span>
           </div>
           {onDismiss && (
