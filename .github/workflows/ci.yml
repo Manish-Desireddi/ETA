@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12" # same as the Dockerfile
+          cache: pip
+      - run: pip install -r requirements.txt
+      # The label test compares stages with the raw scans and skips itself without them.
+      - name: Restore raw feed
+        uses: actions/cache@v6
+        with:
+          path: data/raw
+          key: raw-feed-${{ hashFiles('.env', 'src/data/download_raw.py') }}
+      - name: Download raw feed if not cached
+        run: python -m src.data.download_raw
+      - run: python -m pytest tests/ -q -rs --durations=5
+
+  frontend:
+    name: Frontend type check and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
+
+  docker:
+    name: Docker image starts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t cascade-eta .
+      - name: Start the container and forecast a live trip
+        run: |
+          docker run -d --name cascade-eta -p 127.0.0.1:7860:7860 cascade-eta
+          curl -sSf --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null http://127.0.0.1:7860/api/health
+          trip=$(curl -sSf "http://127.0.0.1:7860/api/shipments?status=IN_TRANSIT&limit=1" | jq -er '.[0].shipment_id')
+          curl -sSf "http://127.0.0.1:7860/api/shipments/$trip/cascade" | jq -e '.p50_eta_ts'
+      - name: Container logs
+        if: failure()
+        run: docker logs cascade-eta

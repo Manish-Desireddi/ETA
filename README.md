@@ -1,5 +1,7 @@
 # CascadeETA: Non-Linear Delay Propagation & Uncertainty Quantification in Multi-Stage Freight Networks
 
+[![CI](https://github.com/Manish-Desireddi/ETA/actions/workflows/ci.yml/badge.svg)](https://github.com/Manish-Desireddi/ETA/actions/workflows/ci.yml)
+
 - **Author:** Manish Kumar Desireddi
 - **Architecture:** Chained Stage-Cascade LightGBM Quantile Regressor, Scan-Level Label Reconstruction, Calibrated Late-Arrival Risk, TreeSHAP Feature Attribution & Next.js Reactive Control Plane.
 
@@ -256,6 +258,8 @@ Open `http://localhost:3000` to interact with the CascadeETA Control Plane (Next
 python -m pytest tests/ -v
 ```
 
+Every push to `main` and every pull request runs the full suite against the raw feed, the frontend type check and production build, and a Docker build that must start and return a live forecast (`.github/workflows/ci.yml`).
+
 ---
 
 ## 6. Project Layout
@@ -266,6 +270,7 @@ python -m pytest tests/ -v
 ├── requirements.txt                    # Python Production & ML Dependencies
 ├── .env                                # Local Environment Configuration
 ├── .env.example                        # Template Environment Variables
+├── .github/workflows/ci.yml            # Tests, Frontend Build, Docker Smoke Test
 ├── Dockerfile                          # Hugging Face Spaces Container Image
 ├── data/
 │   ├── eta.duckdb                      # DuckDB Time-Series Telemetry Store
