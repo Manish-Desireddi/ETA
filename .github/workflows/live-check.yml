@@ -1,0 +1,49 @@
+name: Live site check
+
+# GitHub emails the repository owner when a run fails.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-check
+  cancel-in-progress: true
+
+jobs:
+  live:
+    name: Live site serves the current commit
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SITE: https://eta-eight-livid.vercel.app
+      EXPECTED: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      # A sleeping instance needs a minute to wake, and a new deploy a few to go live.
+      - name: Wait for a healthy backend on this commit
+        run: |
+          for attempt in $(seq 24); do
+            health=$(curl -sS -m 100 "$SITE/api/health" || true)
+            status=$(jq -r '.status // empty' <<<"$health" 2>/dev/null || true)
+            version=$(jq -r '.version // empty' <<<"$health" 2>/dev/null || true)
+            echo "attempt $attempt: status=${status:-none} version=${version:-none} expected=${EXPECTED:0:7}"
+            [ "$status" = ONLINE ] && [ "$version" = "${EXPECTED:0:7}" ] && exit 0
+            sleep 30
+          done
+          echo "::error::Backend is not healthy on ${EXPECTED:0:7}. Check the latest deploy on Render."
+          exit 1
+      - name: Forecast, explain and simulate a live trip
+        run: |
+          trip=$(curl -sSf -m 60 "$SITE/api/shipments?status=IN_TRANSIT&limit=1" | jq -er '.[0].shipment_id')
+          curl -sSf -m 60 "$SITE/api/shipments/$trip/cascade" | jq -e '.p10_eta_ts <= .p50_eta_ts and .p50_eta_ts <= .p90_eta_ts'
+          curl -sSf -m 60 "$SITE/api/shipments/$trip/explain" | jq -e '.top_features | length > 0'
+          curl -sSf -m 60 -X POST -H 'Content-Type: application/json' -d '{"transit_speed_multiplier": 0.7}' \
+            "$SITE/api/shipments/$trip/simulate" | jq -e '.delta_delay_hours >= 0'

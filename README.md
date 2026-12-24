@@ -9,10 +9,10 @@
 
 ## 1. Problem Formulation & Delay Propagation Mechanics
 
-Predicting Estimated Time of Arrival (ETA) in multi-stage freight transportation is fundamentally non-linear due to compound delay dynamics across interconnected logistics networks. Conventional point-estimate regression approaches predict end-to-end transit duration from initial origin features, treating intermediate waypoints as passive nodes. In reality, an upstream delay can trigger non-linear rollover cliffs ($`\alpha_k \gg 1.0`$) when shipments miss strict consolidation dispatch windows, rail intermodal departures, terminal tidal gates, or customs operating shifts.
+Predicting Estimated Time of Arrival (ETA) in multi-stage freight transportation is fundamentally non-linear due to compound delay dynamics across interconnected logistics networks. Conventional point-estimate regression approaches predict end-to-end transit duration from initial origin features, treating intermediate waypoints as passive nodes. In reality, an upstream delay can trigger non-linear rollover cliffs ($`\alpha_k \gg 1.0`$) when trucks miss a dispatch window, arrive after a shift change, or queue at a busy hub.
 
 ### 1.1 Journey Representation as a Directed Acyclic Graph (DAG)
-Each shipment journey $`i`$ is modeled as an ordered sequence of $`K`$ discrete stages $`\mathcal{S} = \{s_1, \dots, s_K\}`$ alternating between **Transit Edges** (drayage, ocean corridors, linehauls) and **Dwell Nodes** (consolidation hubs, customs gates, sorting centers):
+Each shipment journey $`i`$ is modeled as an ordered sequence of $`K`$ discrete stages $`\mathcal{S} = \{s_1, \dots, s_K\}`$ alternating between **Transit Edges** (truck legs between hubs) and **Dwell Nodes** (sorting and consolidation hubs):
 
 - $`d_{\text{sched}}^{(k)}`$: Scheduled stage duration in hours.
 - $`d_{\text{act}}^{(k)}`$: Realized stage duration in hours.
@@ -64,7 +64,7 @@ For every inspection stage $`s \in \{1, \dots, K-1\}`$, CascadeETA delivers a un
 3. **Four-Bucket TreeSHAP Feature Attribution:**
    - **Upstream Inherited Delay** ($`\phi_{\text{upstream}}`$): Accumulated delay $`\delta^{(s)}`$, delay velocity, schedule slack ratio.
    - **Hub Queue Congestion** ($`\phi_{\text{congestion}}`$): Rolling 24h arrival density, queue utilization $`\rho`$, Little's law proxy.
-   - **Customs & Schedule Cutoffs** ($`\phi_{\text{cutoff}}`$): Cyclical arrival hour, weekend arrival indicators, hours to next dispatch cutoff.
+   - **Dispatch Cutoff Timing** ($`\phi_{\text{cutoff}}`$): Cyclical arrival hour, weekend arrival indicators, hours to next dispatch cutoff.
    - **Route Resistance Dynamics** ($`\phi_{\text{route}}`$): Corridor detour factors, route historical delay rate, carrier reliability score.
 
 ---
@@ -254,11 +254,11 @@ Open `http://localhost:3000` to interact with the CascadeETA Control Plane (Next
 
 ### 5.6 Automated Test Suite
 ```bash
-# Run pytest verification suite (64 tests)
+# Run pytest verification suite (74 tests)
 python -m pytest tests/ -v
 ```
 
-Every push to `main` and every pull request runs the full suite against the raw feed, the frontend type check and production build, an `npm audit` for high-severity issues, and a Docker build that must start and return a live forecast under Render's free-plan limits (`.github/workflows/ci.yml`).
+Every push to `main` and every pull request runs the full suite against the raw feed, the frontend type check and production build, an `npm audit` for high-severity issues, and a Docker build that must start and return a live forecast under Render's free-plan limits (`.github/workflows/ci.yml`). After each successful push, and once a day, `live-check.yml` confirms that the live site is healthy, runs the expected commit and can forecast, explain and simulate a trip. GitHub emails the repository owner when a run fails.
 
 ---
 
@@ -270,7 +270,9 @@ Every push to `main` and every pull request runs the full suite against the raw 
 ├── requirements.txt                    # Python Production & ML Dependencies
 ├── .env                                # Local Environment Configuration
 ├── .env.example                        # Template Environment Variables
+├── LICENSE                             # MIT License
 ├── .github/workflows/ci.yml            # Tests, Frontend Build, Docker Smoke Test
+├── .github/workflows/live-check.yml    # Daily and Post-Deploy Check of the Live Site
 ├── Dockerfile                          # Hugging Face Spaces Container Image
 ├── data/
 │   ├── eta.duckdb                      # DuckDB Time-Series Telemetry Store
@@ -304,6 +306,7 @@ Every push to `main` and every pull request runs the full suite against the raw 
 ├── src/                                # Core Python Engine
 │   ├── config.py                       # Centralized Zero-Fallback Environment Settings
 │   ├── api/                            # FastAPI Simulation Service
+│   │   ├── access.py                   # API Key, Rate Limits, Metrics, Failure Logging
 │   │   ├── main.py                     # API Routes & Lifespan Hooks
 │   │   ├── schemas.py                  # Pydantic v2 Request/Response Contracts
 │   │   └── service.py                  # Thread-Safe DuckDB Service & Telemetry
@@ -324,6 +327,7 @@ Every push to `main` and every pull request runs the full suite against the raw 
 │       └── split.py                    # Out-of-Time Split at One Instant
 └── tests/
     ├── conftest.py                     # Shared Fixtures
+    ├── test_access.py                  # Key, Rate Limit, Metrics & Health Tests
     ├── test_api.py                     # API Contract Tests
     └── test_pipeline_and_models.py     # Pipeline & Model Tests
 ```
@@ -358,12 +362,23 @@ A free instance (512 MB, 0.15 CPU) sleeps when idle and takes about a minute to 
 2. Set the **Root Directory** to `frontend`.
 3. Set the required production environment variables:
    - `BACKEND_URL`: the backend URL from 7.1 or 7.2 (used for Next.js server-side `/api/*` rewrites and SSR).
-   - `NEXT_PUBLIC_BACKEND_URL`: `https://<your-space-name>.hf.space` (used for client-side direct calls and CSP `connect-src`).
+   - `NEXT_PUBLIC_BACKEND_URL`: the same URL (used for client-side direct calls and CSP `connect-src`).
    - `NEXT_PUBLIC_APP_URL`: `https://<your-vercel-domain>.vercel.app` (used for canonical telemetry and metadata).
 4. Deploy. The Next.js control plane proxies API requests through the guarded client with the guarded API client.
+
+### 7.4 Access Control
+- **API key (optional):** set `API_KEY` on the backend and the same value as `BACKEND_API_KEY` on Vercel. Direct calls then need an `X-API-Key` header. The dashboard keeps working because its server adds the key, which never reaches the browser. Without `API_KEY` the API is open, and it logs a warning at startup. Set the Vercel value and redeploy Vercel first, so the dashboard never loses access.
+- **Rate limits:** each client gets `RATE_LIMIT_PER_MINUTE` requests (240) and `SIMULATE_LIMIT_PER_MINUTE` simulations (60), with bursts of a quarter of that. All clients together get five times the request limit. Refused calls get `429` with `Retry-After`. `0` turns a limit off. Counters live in memory, so run one worker.
+- **Client address:** with a key, limits use the address reported by the dashboard's server. Without one, they use a forwarded header that a determined caller can vary, and only the shared limit holds.
+- `/health` and `/api/health` need no key and are not limited.
+
+### 7.5 Monitoring
+- **Health:** `/api/health` runs a real forecast and returns `503` with `DEGRADED` if it fails. It also reports the deployed commit and uptime.
+- **Metrics:** `/metrics` serves request counts, latency by route and refused calls in Prometheus format. It needs the key when one is set.
+- **Logs:** every response has an `X-Request-ID`. Errors and requests over 2 seconds are logged with it. `DEBUG=1` or `LOG_LEVEL=DEBUG` logs every request.
 
 ---
 
 ## 8. License & Attribution
 
-Authored and engineered by **Manish Kumar Desireddi**. Released under the MIT License.
+Authored and engineered by **Manish Kumar Desireddi**. The code is released under the [MIT License](LICENSE). The licence does not cover the Delhivery trip data in `data/`, which belongs to its publisher.
