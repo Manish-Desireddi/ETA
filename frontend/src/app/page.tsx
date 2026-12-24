@@ -700,6 +700,7 @@ export default function DashboardPage() {
                 isSimulating={isSimulating}
                 inspectionHorizon={inspectionHorizon}
                 selectedStageSeq={selectedStageSeq}
+                remainingDwellStages={cascadeData?.stages.filter((s) => s.stage_type === "DWELL" && s.status === "PREDICTED").length}
               />
             )}
           </div>

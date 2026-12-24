@@ -31,6 +31,7 @@ interface WhatIfSimulatorProps {
   isSimulating: boolean;
   inspectionHorizon?: number;
   selectedStageSeq?: number;
+  remainingDwellStages?: number;
 }
 
 export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
@@ -40,6 +41,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
   isSimulating,
   inspectionHorizon = 3,
   selectedStageSeq = 3,
+  remainingDwellStages,
 }) => {
   const [congestionMult, setCongestionMult] = useState(1.0);
   const [dwellOffset, setDwellOffset] = useState(0.0);
@@ -54,6 +56,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
     setSimResult(null);
   }, [shipmentId, inspectionHorizon]);
 
+  const noDwellLeft = remainingDwellStages === 0;
   const isDefault = congestionMult === 1.0 && dwellOffset === 0.0 && speedMult === 1.0;
   const pct = (v: number) => `${(v * 100).toFixed(v >= 0.995 || v < 0.1 ? 1 : 0)}%`;
 
@@ -152,8 +155,10 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
               {dwellOffset > 0 ? `+${dwellOffset.toFixed(1)}h` : `${dwellOffset.toFixed(1)}h`}
             </span>
           </div>
-          <p className="text-xs text-[var(--text-muted)] mb-2.5">
-            Simulates secondary security screening, conveyor sorter jam, or dispatch shift cutoff delay
+          <p id="dwell-slider-hint" className="text-xs text-[var(--text-muted)] mb-2.5">
+            {noDwellLeft
+              ? "No hub stops left after this horizon, so there is no dwell to change"
+              : "Simulates secondary security screening, conveyor sorter jam, or dispatch shift cutoff delay"}
           </p>
           <input
             id="dwell-slider"
@@ -163,8 +168,10 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             step="0.5"
             value={dwellOffset}
             onChange={(e) => setDwellOffset(parseFloat(e.target.value))}
+            disabled={noDwellLeft}
             aria-label="Hub inbound dwell offset in hours"
-            className="w-full accent-[var(--risk-elevated)] cursor-pointer h-1.5 rounded-lg bg-[var(--surface-card)]"
+            aria-describedby="dwell-slider-hint"
+            className="w-full accent-[var(--risk-elevated)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed h-1.5 rounded-lg bg-[var(--surface-card)]"
           />
           <div className="flex justify-between text-xs font-mono text-[var(--text-muted)] mt-1">
             <span>-2.0h (Fast-Track Sort)</span>

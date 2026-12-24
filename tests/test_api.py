@@ -740,3 +740,18 @@ def test_explanation_parts_sum_to_the_stage_card(client):
             exp = client.get(f"{url}/explain?stage_sequence={st['stage_sequence']}&inspection_stage={body['inspection_stage']}").json()
             assert abs(sum(exp[p] for p in parts) - exp["predicted_residual_hours"]) < 0.01
             assert abs(exp["predicted_residual_hours"] - st["duration_residual_hours"]) < 0.01
+
+
+def test_dwell_offset_without_a_hub_stop_left_changes_nothing(client):
+    checked = 0
+    for s in client.get("/api/shipments?status=IN_TRANSIT&limit=300").json():
+        url = f"/api/shipments/{s['shipment_id']}"
+        body = client.get(f"{url}/cascade").json()
+        if any(st["stage_type"] == "DWELL" for st in body["stages"][body["inspection_stage"]:]):
+            continue
+        sim = client.post(f"{url}/simulate", json={"customs_dwell_offset_hours": 6.0}).json()
+        assert sim["delta_delay_hours"] == 0.0 and sim["delta_breach_probability"] == 0.0
+        for q in ("p10", "p50", "p90"):
+            assert abs(_hours_between(sim[f"simulated_{q}_eta_ts"], body[f"{q}_eta_ts"])) < 0.01
+        checked += 1
+    assert checked > 0

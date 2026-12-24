@@ -554,6 +554,10 @@ class CascadeETAMLService:
         if not baseline_cascade:
             return None
 
+        if all(st["stage_type"] != "DWELL" for st in stages[inspection_stage:]):
+            # Nothing left for the offset to act on; passing it through would only widen the range.
+            dwell_offset_hrs = 0.0
+
         base = self._forecast(shipment, stages, inspection_stage)
         sim_raw = self._rollout(
             shipment, stages, inspection_stage,
