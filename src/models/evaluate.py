@@ -1,13 +1,16 @@
 """
 Benchmark runner for CascadeETA.
 
-Scores the cascade against the observed final arrival scan. The delay target and the arrival
-scan differ only by the plan, so delay error in hours is ETA error in hours.
+Scores the served forecast against the observed final arrival scan. The delay target and the
+arrival scan differ only by the plan, so delay error in hours is ETA error in hours.
 
-Baselines:
+Compared with:
   0. Plan carry-forward: remaining stages run exactly to the typical plan.
   1. Stage-mean heuristic: remaining stages run at their historical mean residual.
-  2. Direct LightGBM: same information as the cascade, remaining delay in one step.
+  2. Cascade alone: the sum of the stage forecasts before they are fitted to the trip total.
+
+Trips are scored at the end of a stage and, for the live board, once an hour while the next stage
+is still running.
 
 `--backtest` adds earlier origins, each with its own pipeline build so plan, thresholds, priors
 and models only ever see trips that had arrived by that origin.
@@ -16,7 +19,7 @@ Authored and engineered by Manish Kumar Desireddi.
 
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import argparse
 import datetime
 import json
@@ -30,12 +33,14 @@ from src.config import settings
 from src.data.features import FeatureExtractor
 from src.data.pipeline import run_pipeline
 from src.data.schema import get_db_connection
-from src.models.baselines import DirectHorizonLightGBM, NaiveConstantOffsetBaseline
-from src.models.risk import late_probability
+from src.models.arrival import apply_adjustments, stage_adjustments
+from src.models.baselines import NaiveConstantOffsetBaseline
+from src.models.risk import late_risk
 from src.models.split import create_out_of_time_split
 from src.models.train import JourneyStore, TrainedModels, load_journeys, save_models, train_models
 
 HORIZONS = (1, 2, 3, 4)
+LIVE_STEP_HOURS = 1.0
 # (train quantile, test-end quantile) of departures; the last origin is the headline split.
 BACKTEST_ORIGINS = ((0.50, 0.65), (0.65, 0.80))
 
@@ -110,78 +115,112 @@ def reliability_table(y: np.ndarray, probs: np.ndarray) -> List[Dict[str, Any]]:
 
 def score_journeys(
     models: TrainedModels, extractor: FeatureExtractor, journeys: JourneyStore, test_df: pl.DataFrame,
-    heuristic: NaiveConstantOffsetBaseline, direct: DirectHorizonLightGBM,
-) -> pl.DataFrame:
-    """One row per test shipment and horizon with every model's remaining-delay prediction."""
-    rows = []
+    heuristic: NaiveConstantOffsetBaseline,
+) -> Tuple[pl.DataFrame, pl.DataFrame]:
+    """Every model's remaining-delay prediction at each stage end, and hourly while a stage runs."""
+    rows, live = [], []
     for sid in sorted(test_df["shipment_id"].unique().to_list()):
         ship, stages = journeys.shipments[sid], journeys.stages[sid]
         plan = {int(st["stage_sequence"]): float(st["scheduled_duration_hours"]) for st in stages}
         allowance = max(0.5, float(ship["sla_target_hours"]) - float(ship["total_scheduled_duration_hours"]))
-        for h in HORIZONS:
-            if len(stages) <= h:
-                continue
+        for h in range(1, len(stages)):
             done, nxt = stages[:h], stages[h]
-            rollout = models.cascade.rollout_cascade(extractor, ship, done, h, plan, stages)
-            remaining = sum(r["predicted_residual_p50"] for r in rollout)
-            lo, hi = models.cascade.total_interval_offsets(rollout, h)
             feat = extractor.extract_features_for_stage(
                 ship, done, h + 1, done[-1]["actual_end_ts"], float(nxt["scheduled_duration_hours"]),
                 nxt["stage_type"], target_nodes=(nxt["from_node"], nxt["to_node"]),
             )
-            X = np.array([[feat[c] for c in models.cascade.feature_columns]])
             known = float(done[-1]["accumulated_delay_hours"])
-            total = known + remaining
-            prob, _ = late_probability(
-                total + lo, total, total + hi, allowance,
-                float(models.classifier.predict_proba(X)[0]), models.cascade.calibrated_tail,
-            )
+            y = sum(float(st["duration_residual_hours"]) for st in stages[h:])
+            center, scale = models.arrival.predict(extractor, feat, stages, h)
+            forecast = models.arrival.forecast(center, scale, stages[h:])
+            prob, _ = late_risk(forecast.probability_above(allowance - known))
+            planned_rest = sum(plan[int(st["stage_sequence"])] for st in stages[h:])
+
+            for elapsed in np.arange(LIVE_STEP_HOURS, float(nxt["actual_duration_hours"]), LIVE_STEP_HOURS):
+                now = models.arrival.forecast(center, scale, stages[h:], float(elapsed))
+                live.append({
+                    "shipment_id": sid, "y": y, "at_stage_end": forecast.median,
+                    "live": now.median, "lo": now.p10, "hi": now.p90,
+                    "overdue": bool(elapsed > float(nxt["scheduled_duration_hours"])),
+                    "behind_clock": bool(planned_rest + forecast.median < elapsed),
+                    "late": int(ship["sla_breached"]),
+                    "prob": late_risk(now.probability_above(allowance - known))[0],
+                })
+            if h not in HORIZONS:
+                continue
+
+            rollout = models.cascade.rollout_cascade(extractor, ship, done, h, plan, stages)
+            served = apply_adjustments(rollout, stage_adjustments(rollout, forecast, 0.0), 0.0)
+            actual = [float(st["duration_residual_hours"]) for st in stages[h:]]
             rows.append({
                 "shipment_id": sid, "horizon": h,
                 "inspected_at": done[-1]["actual_end_ts"],
-                "eta_p50": rollout[-1]["projected_end_ts"],
-                "y": sum(float(st["duration_residual_hours"]) for st in stages[h:]),
-                "cascade": remaining, "lo": remaining + lo, "hi": remaining + hi,
+                "eta_p50": served[-1]["projected_end_ts"],
+                "y": y,
+                "arrival": forecast.median, "lo": forecast.p10, "hi": forecast.p90,
+                "cascade": sum(r["predicted_residual_p50"] for r in rollout),
+                "stage_mae_cascade": float(np.mean([abs(a - r["predicted_residual_p50"]) for a, r in zip(actual, rollout)])),
+                "stage_mae_served": float(np.mean([abs(a - r["predicted_residual_p50"]) for a, r in zip(actual, served)])),
                 "plan": 0.0,
                 "heuristic": sum(heuristic.predict_stage_residual(int(st["stage_sequence"])) for st in stages[h:]),
-                "direct": float(direct.predict(h, X, direct.downstream_context(extractor, stages, h))[0]),
                 "late": int(ship["sla_breached"]), "already_late": int(known > allowance), "prob": prob,
             })
-    return pl.DataFrame(rows)
+    return pl.DataFrame(rows), pl.DataFrame(live)
+
+
+def summarize_live(live: pl.DataFrame) -> Dict[str, Any]:
+    def block(part: pl.DataFrame) -> Dict[str, Any]:
+        y = part["y"].to_numpy()
+        return {
+            "n_snapshots": len(part), "n_shipments": part["shipment_id"].n_unique(),
+            "mae_ignoring_elapsed": point_metrics(y, part["at_stage_end"].to_numpy())["mae"],
+            **point_metrics(y, part["live"].to_numpy()),
+            "interval_coverage_80": round(float(((y >= part["lo"].to_numpy()) & (y <= part["hi"].to_numpy())).mean()), 3),
+            "eta_already_passed_ignoring_elapsed": round(float(part["behind_clock"].mean()), 3),
+        }
+    return {
+        "all": block(live), "stage_overdue": block(live.filter(pl.col("overdue"))),
+        "late_risk": classifier_metrics(live["late"].to_numpy(), live["prob"].to_numpy()),
+    }
 
 
 def summarize(scores: pl.DataFrame) -> Dict[str, Any]:
     by_horizon = {}
     for h in HORIZONS:
         part = scores.filter(pl.col("horizon") == h)
-        y, cascade, direct = (part[c].to_numpy() for c in ("y", "cascade", "direct"))
+        y, arrival, cascade = (part[c].to_numpy() for c in ("y", "arrival", "cascade"))
         lo, hi = part["lo"].to_numpy(), part["hi"].to_numpy()
         covered = ((y >= lo) & (y <= hi)).astype(float)
+        gain = np.abs(y - arrival) - np.abs(y - cascade)
         by_horizon[f"horizon_stage_{h}"] = {
             "n_shipments": len(part),
             "baseline_0_plan": point_metrics(y, part["plan"].to_numpy()),
             "baseline_1_heuristic": point_metrics(y, part["heuristic"].to_numpy()),
-            "baseline_2_direct": point_metrics(y, direct),
-            "chained_stage_cascade": {
-                **point_metrics(y, cascade),
-                "mae_ci95": bootstrap_ci(lambda a, b: np.mean(np.abs(a - b)), y, cascade),
-                "mae_minus_direct": round(float(np.mean(np.abs(y - cascade) - np.abs(y - direct))), 3),
-                "mae_minus_direct_ci95": bootstrap_ci(np.mean, np.abs(y - cascade) - np.abs(y - direct)),
+            "cascade_alone": point_metrics(y, cascade),
+            "served_forecast": {
+                **point_metrics(y, arrival),
+                "mae_ci95": bootstrap_ci(lambda a, b: np.mean(np.abs(a - b)), y, arrival),
+                "mae_minus_cascade": round(float(gain.mean()), 3),
+                "mae_minus_cascade_ci95": bootstrap_ci(np.mean, gain),
                 "pinball_loss_p10": round(pinball_loss(y, lo, 0.10), 3),
-                "pinball_loss_p50": round(pinball_loss(y, cascade, 0.50), 3),
+                "pinball_loss_p50": round(pinball_loss(y, arrival, 0.50), 3),
                 "pinball_loss_p90": round(pinball_loss(y, hi, 0.90), 3),
                 "interval_coverage_80": round(float(covered.mean()), 3),
                 "interval_coverage_80_ci95": bootstrap_ci(np.mean, covered),
                 "interval_width_hours": round(float(np.mean(hi - lo)), 2),
             },
-            "sla_breach_classifier": classifier_metrics(part["late"].to_numpy(), part["prob"].to_numpy()),
+            "stage_split": {
+                "mae_per_stage_cascade": round(float(part["stage_mae_cascade"].mean()), 3),
+                "mae_per_stage_served": round(float(part["stage_mae_served"].mean()), 3),
+            },
+            "late_risk": classifier_metrics(part["late"].to_numpy(), part["prob"].to_numpy()),
         }
     late, prob = scores["late"].to_numpy(), scores["prob"].to_numpy()
     open_mask = scores["already_late"].to_numpy() == 0
     return {
         "horizons": by_horizon,
-        "overall_sla_breach_classifier": classifier_metrics(late, prob),
-        "undecided_sla_breach_classifier": classifier_metrics(late[open_mask], prob[open_mask]),
+        "overall_late_risk": classifier_metrics(late, prob),
+        "undecided_late_risk": classifier_metrics(late[open_mask], prob[open_mask]),
         "reliability": reliability_table(late, prob),
     }
 
@@ -197,10 +236,8 @@ def fit_and_score(db_path: Path, test_end_quantile: float = 1.0):
     models = train_models(train_df, extractor, journeys)
     heuristic = NaiveConstantOffsetBaseline()
     heuristic.fit(train_df)
-    direct = DirectHorizonLightGBM()
-    direct.fit(train_df, list(HORIZONS), extractor, journeys.stages)
-    scores = score_journeys(models, extractor, journeys, test_df, heuristic, direct)
-    return models, extractor, journeys, scores, meta
+    scores, live = score_journeys(models, extractor, journeys, test_df, heuristic)
+    return models, extractor, journeys, scores, live, meta
 
 
 def run_backtest_origin(origin) -> Dict[str, Any]:
@@ -208,18 +245,19 @@ def run_backtest_origin(origin) -> Dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="cascade_backtest_") as tmp:
         db_path = Path(tmp) / "eta.duckdb"
         run_pipeline(db_path=db_path, train_quantile=train_q)
-        *_, scores, meta = fit_and_score(db_path, test_q)
+        *_, scores, live, meta = fit_and_score(db_path, test_q)
     summary = summarize(scores)
     return {
         "train_cutoff_ts": meta["train_cutoff_ts"],
         "n_train_shipments": meta["n_train_shipments"], "n_test_shipments": meta["n_test_shipments"],
-        "overall_sla_breach_classifier": summary["overall_sla_breach_classifier"],
+        "overall_late_risk": summary["overall_late_risk"],
+        "live": summarize_live(live)["all"],
         "horizons": {
             name: {
-                "cascade_mae": h["chained_stage_cascade"]["mae"],
-                "direct_mae": h["baseline_2_direct"]["mae"],
+                "served_mae": h["served_forecast"]["mae"],
+                "cascade_mae": h["cascade_alone"]["mae"],
                 "plan_mae": h["baseline_0_plan"]["mae"],
-                "interval_coverage_80": h["chained_stage_cascade"]["interval_coverage_80"],
+                "interval_coverage_80": h["served_forecast"]["interval_coverage_80"],
             } for name, h in summary["horizons"].items()
         },
     }
@@ -237,10 +275,10 @@ def write_predictions(db_path: Path, models: TrainedModels, extractor: FeatureEx
         )
         X = np.array([[feat[c] for c in models.cascade.feature_columns]])
         shap = explainer.explain_stage_prediction(h + 1, X)["bucketed_attributions"]
-        offset = lambda q: r["eta_p50"] + datetime.timedelta(hours=q - r["cascade"])
+        offset = lambda q: r["eta_p50"] + datetime.timedelta(hours=q - r["arrival"])
         records.append((
             f"{r['shipment_id']}_H{h}_CASCADE", r["shipment_id"], h, "CHAINED_CASCADE", r["inspected_at"],
-            offset(r["lo"]), r["eta_p50"], offset(r["hi"]), r["lo"], r["cascade"], r["hi"], r["prob"],
+            offset(r["lo"]), r["eta_p50"], offset(r["hi"]), r["lo"], r["arrival"], r["hi"], r["prob"],
             shap["upstream_inherited_delay_hours"], shap["hub_congestion_hours"],
             shap["customs_cutoff_hours"], shap["route_resistance_hours"],
         ))
@@ -262,9 +300,9 @@ def write_predictions(db_path: Path, models: TrainedModels, extractor: FeatureEx
 
 def evaluate_all_models(backtest: bool = False) -> Dict[str, Any]:
     db_path = Path(settings.database_path)
-    models, extractor, journeys, scores, meta = fit_and_score(db_path)
+    models, extractor, journeys, scores, live, meta = fit_and_score(db_path)
     explainer = save_models(models, settings.models_dir)
-    report = {"dataset_metadata": meta, **summarize(scores)}
+    report = {"dataset_metadata": meta, **summarize(scores), "live": summarize_live(live)}
     if backtest:
         with ProcessPoolExecutor(max_workers=len(BACKTEST_ORIGINS)) as pool:
             report["backtest"] = list(pool.map(run_backtest_origin, BACKTEST_ORIGINS))
@@ -274,9 +312,9 @@ def evaluate_all_models(backtest: bool = False) -> Dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for name, h in report["horizons"].items():
-        c = h["chained_stage_cascade"]
+        c = h["served_forecast"]
         print(
-            f"{name}: cascade {c['mae']:.3f} {c['mae_ci95']} | direct {h['baseline_2_direct']['mae']:.3f} "
+            f"{name}: served {c['mae']:.3f} {c['mae_ci95']} | cascade {h['cascade_alone']['mae']:.3f} "
             f"| heuristic {h['baseline_1_heuristic']['mae']:.3f} | plan {h['baseline_0_plan']['mae']:.3f} "
             f"| coverage {c['interval_coverage_80']:.0%}"
         )

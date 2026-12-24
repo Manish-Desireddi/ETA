@@ -47,15 +47,25 @@ FEATURE_COLUMNS = [
 CENTER_WEIGHTS = (0.80, 0.20, 0.00)
 # Below this many rows a stage borrows the nearest fitted model of the same stage type.
 MIN_STAGE_ROWS = 100
-# Horizons with fewer calibration rollouts share one pooled interval.
-MIN_CALIBRATION_ROLLOUTS = 100
 # Shortest stage a forecast may contain. Applied to the residual itself so delay and ETA agree.
 MIN_STAGE_HOURS = 0.05
 
 
-def _booster_predict(model: lgb.LGBMRegressor, X: np.ndarray) -> np.ndarray:
+def booster_predict(model: lgb.LGBMRegressor, X: np.ndarray) -> np.ndarray:
     # The sklearn wrapper's validation and thread pool dominate at the 1-50 row batches used here.
     return model.booster_.predict(X, num_threads=1)
+
+
+def propagation_factor(stage_seq: int, upstream_delay: float, residual: float) -> float:
+    """How far a stage amplifies (>1) or absorbs (<1) the delay it inherited."""
+    if stage_seq == 1:
+        return 1.0
+    total = upstream_delay + residual
+    if total <= 0.05 or residual <= -0.05:
+        return min(0.95, max(0.10, 1.0 + residual / max(1.0, abs(upstream_delay))))
+    if total > 0.10 and residual > 0.05 and upstream_delay > 0.05:
+        return max(1.0, min(4.0, total / max(0.5, upstream_delay)))
+    return 1.0
 
 
 class StageQuantileModel:
@@ -107,10 +117,10 @@ class StageQuantileModel:
         Predict [p10, p50, p90] and apply monotonic sorting projection to prevent crossing.
         The central estimate blends the heads with CENTER_WEIGHTS.
         """
-        raw_p10 = _booster_predict(self.models[0.10], X)
-        raw_p50 = _booster_predict(self.models[0.50], X)
-        raw_p90 = _booster_predict(self.models[0.90], X)
-        mean_pred = _booster_predict(self.mean_model, X)
+        raw_p10 = booster_predict(self.models[0.10], X)
+        raw_p50 = booster_predict(self.models[0.50], X)
+        raw_p90 = booster_predict(self.models[0.90], X)
+        mean_pred = booster_predict(self.mean_model, X)
 
         w50, w_mean, w90 = CENTER_WEIGHTS
         calibrated_p50 = w50 * raw_p50 + w_mean * mean_pred + w90 * raw_p90
@@ -138,12 +148,6 @@ class ChainedStageCascadeRegressor:
             k: StageQuantileModel(k) for k in self.stage_sequences
         }
         self.feature_columns = FEATURE_COLUMNS
-        # horizon -> (lo_ratio, hi_ratio): normalized conformal offsets of the remaining-delay
-        # error relative to the summed per-stage P10-P90 spread, learned from out-of-fold rollouts.
-        self.interval_ratios: Dict[int, Tuple[float, float]] = {}
-        # Platt parameters (slope, intercept) mapping the SLA z-score to breach probability,
-        # fitted on out-of-fold rollouts; replaces the uncalibrated Gaussian tail.
-        self.tail_platt: Optional[Tuple[float, float]] = None
 
     def fit(self, train_df: pl.DataFrame) -> None:
         """
@@ -178,8 +182,6 @@ class ChainedStageCascadeRegressor:
         model's own PREDICTED upstream state, so errors compound unseen. Here, shipment-grouped
         out-of-fold cascades are rolled out on held-out training shipments; the predicted-state
         features (with the true stage residual as target) augment the stage training sets.
-        The same OOF rollouts calibrate remaining-delay intervals (normalized split conformal),
-        because summing per-stage quantiles assumes perfectly correlated stage errors.
         """
         from sklearn.model_selection import GroupKFold
 
@@ -188,8 +190,6 @@ class ChainedStageCascadeRegressor:
             if sid in shipments and sid in stages_by_shipment
         )
         aug_rows: List[Dict[str, float]] = []
-        calib: Dict[int, List[Tuple[float, float]]] = {}
-        tail_samples: List[Tuple[int, float, float, float, float, int]] = []
         id_arr = np.array(ids)
         for tr_idx, ho_idx in GroupKFold(n_splits=n_splits).split(id_arr, groups=id_arr):
             fold_model = ChainedStageCascadeRegressor()
@@ -202,15 +202,6 @@ class ChainedStageCascadeRegressor:
                         feature_extractor, ship, stages[:h], h, sched, stages,
                         capture_features=True, loo=True
                     )
-                    if not roll:
-                        continue
-                    actual_rem = sum(float(st["duration_residual_hours"]) for st in stages[h:])
-                    p50_sum = sum(float(r["predicted_residual_p50"]) for r in roll)
-                    spread = max(0.5, sum(float(r["predicted_residual_p90"]) - float(r["predicted_residual_p10"]) for r in roll))
-                    calib.setdefault(h, []).append((actual_rem - p50_sum, spread))
-                    allowance = max(0.5, float(ship["sla_target_hours"]) - float(ship["total_scheduled_duration_hours"]))
-                    acc = float(stages[h - 1]["accumulated_delay_hours"])
-                    tail_samples.append((h, acc, allowance, p50_sum, spread, int(acc + actual_rem > allowance)))
                     for r in roll:
                         k = int(r["stage_sequence"])
                         if k == h + 1:
@@ -230,55 +221,7 @@ class ChainedStageCascadeRegressor:
         combined = combined.with_columns(pl.col("target_stage_seq").cast(pl.Int64))
         self.fit(combined)
 
-        self.interval_ratios = {}
-        for h, own in calib.items():
-            pairs = own if len(own) >= MIN_CALIBRATION_ROLLOUTS else [
-                p for other, ps in calib.items() if other >= h - 2 for p in ps
-            ]
-            ratios = np.array([res / sp for res, sp in pairs])
-            self.interval_ratios[h] = (
-                float(min(0.0, np.quantile(ratios, 0.10))),
-                float(max(0.0, np.quantile(ratios, 0.90))),
-            )
-
-        # Platt-scale the SLA z-score on OOF rollouts, using the just-learned interval ratios.
-        from sklearn.linear_model import LogisticRegression
-        z_vals, labels = [], []
-        for h, acc, allowance, p50_sum, spread, label in tail_samples:
-            lo, hi = self.interval_ratios[h]
-            sigma = max(0.40, (hi - lo) * spread / 2.563)
-            z_vals.append((allowance - acc - p50_sum) / sigma)
-            labels.append(label)
-        if len(set(labels)) > 1:
-            lr = LogisticRegression(C=10.0).fit(np.array(z_vals).reshape(-1, 1), np.array(labels))
-            self.tail_platt = (float(lr.coef_[0][0]), float(lr.intercept_[0]))
         return {"n_augmented_rows": len(aug_rows), "n_base_rows": len(base)}
-
-    def calibrated_tail(self, z_sla: float) -> Optional[float]:
-        """P(total delay > SLA allowance) from the Platt-scaled z-score; None if uncalibrated."""
-        platt = getattr(self, "tail_platt", None)
-        if platt is None:
-            return None
-        return float(1.0 / (1.0 + np.exp(-(platt[0] * z_sla + platt[1]))))
-
-    def total_interval_offsets(self, rollout: List[dict], inspection_stage: int) -> Tuple[float, float]:
-        """
-        (lo, hi) offsets to add to the summed P50 remaining delay for an 80% interval.
-        Uses OOF-calibrated ratios scaled by the rollout's own spread so stress scenarios widen.
-        Falls back to summed per-stage quantile offsets for an uncalibrated model.
-        """
-        if not rollout:
-            return 0.0, 0.0
-        ratios = getattr(self, "interval_ratios", None)
-        if not ratios:
-            return (
-                sum(float(r["predicted_residual_p10"]) - float(r["predicted_residual_p50"]) for r in rollout),
-                sum(float(r["predicted_residual_p90"]) - float(r["predicted_residual_p50"]) for r in rollout),
-            )
-        spread = max(0.5, sum(float(r["predicted_residual_p90"]) - float(r["predicted_residual_p10"]) for r in rollout))
-        h = min(ratios.keys(), key=lambda x: abs(x - inspection_stage))
-        lo, hi = ratios[h]
-        return lo * spread, hi * spread
 
     def predict_stage(self, stage_seq: int, X: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -468,20 +411,7 @@ class ChainedStageCascadeRegressor:
             prev_cum_delay = current_delay
             current_delay += p50_res
 
-            if k == 1:
-                # Stage 1 origin stage: no prior delay exists to amplify
-                alpha_k = 1.0
-            elif current_delay <= 0.05 or p50_res <= -0.05:
-                # Ahead of schedule or schedule recovery
-                alpha_k = min(0.95, max(0.10, 1.0 + (p50_res / max(1.0, abs(prev_cum_delay)))))
-            elif current_delay > 0.10 and p50_res > 0.05:
-                # Compounding delay strictly when upstream delay exists
-                if prev_cum_delay > 0.05:
-                    alpha_k = max(1.0, min(4.0, current_delay / max(0.5, prev_cum_delay)))
-                else:
-                    alpha_k = 1.0
-            else:
-                alpha_k = 1.0
+            alpha_k = propagation_factor(k, prev_cum_delay, p50_res)
 
             # 4. Projected timestamps
             actual_dur_p50 = sched_dur + p50_res

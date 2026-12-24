@@ -29,7 +29,7 @@ def test_health_check(client):
     assert response.status_code == 200
     data = response.json()
     assert data["status"] in ["HEALTHY", "ONLINE"]
-    assert "ChainedStageCascade" in data["engine"]
+    assert "StageCascade" in data["engine"]
 
     api_health = client.get("/api/health")
     assert api_health.status_code == 200
@@ -517,7 +517,7 @@ def test_no_risk_tier_presence_and_early_labels(client):
         assert s["total_delay_hours"] <= s["sla_target_hours"] - s["total_scheduled_duration_hours"] + 0.05
 
 
-def test_sla_breach_classifier_calibration_and_brier_score():
+def test_late_risk_calibration_and_brier_score():
     import json
     from src.config import settings
     metrics_path = settings.benchmark_metrics_path
@@ -525,14 +525,14 @@ def test_sla_breach_classifier_calibration_and_brier_score():
     with open(metrics_path, "r") as f:
         data = json.load(f)
 
-    overall = data["overall_sla_breach_classifier"]
+    overall = data["overall_late_risk"]
     # Relative to always predicting the base rate. Lateness is measured against each leg's own
     # earlier trips, so routine overnight legs no longer count as easy positives.
     assert overall["brier_score"] < 0.75 * overall["brier_base_rate"]
     assert overall["roc_auc"] > 0.80, f"ROC-AUC {overall['roc_auc']} below 0.80 threshold"
 
     for h_name, h_metrics in data["horizons"].items():
-        h_clf = h_metrics["sla_breach_classifier"]
+        h_clf = h_metrics["late_risk"]
         assert h_clf["brier_score"] < 0.80 * h_clf["brier_base_rate"], h_name
         assert h_clf["roc_auc"] > 0.80, f"{h_name} ROC-AUC {h_clf['roc_auc']} below 0.80"
 
@@ -634,21 +634,6 @@ def test_counterfactual_simulation_returns_simulated_risk_tier(client):
     assert data["simulated_risk_tier"] in ["NO RISK", "LOW", "ELEVATED", "CRITICAL"]
 
 
-def test_unified_breach_probability_parity():
-    from src.api.service import CascadeETAMLService
-    prob_no_risk, tier_no_risk = CascadeETAMLService._compute_breach_prob_and_tier(
-        p10_total_delay=-2.0, p50_total_delay=-1.5, p90_total_delay=-0.5, sla_allowance=2.0, clf_prob=0.01
-    )
-    assert tier_no_risk == "NO RISK"
-    assert prob_no_risk <= 0.05
-
-    prob_crit, tier_crit = CascadeETAMLService._compute_breach_prob_and_tier(
-        p10_total_delay=5.0, p50_total_delay=8.0, p90_total_delay=12.0, sla_allowance=2.0, clf_prob=0.95
-    )
-    assert tier_crit == "CRITICAL"
-    assert prob_crit >= 0.65
-
-
 def test_stage_cascade_quantile_total_delay_bounds(client):
     cohort_resp = client.get("/api/shipments?limit=10")
     assert cohort_resp.status_code == 200
@@ -713,3 +698,45 @@ def test_served_eta_and_delay_agree(client):
         planned = datetime.fromisoformat(body["shipment"]["scheduled_arrival_ts"])
         gap = (eta - planned).total_seconds() / 3600.0
         assert abs(gap - body["p50_total_delay_hours"]) < 0.02, s["shipment_id"]
+
+
+def _hours_between(later: str, earlier: str) -> float:
+    from datetime import datetime
+    return (datetime.fromisoformat(later) - datetime.fromisoformat(earlier)).total_seconds() / 3600.0
+
+
+def test_live_eta_accounts_for_time_already_elapsed(client):
+    replay_ts = client.get("/api/health").json()["replay_ts"]
+    running = 0
+    for s in client.get("/api/shipments?status=IN_TRANSIT&limit=300").json():
+        body = client.get(f"/api/shipments/{s['shipment_id']}/cascade").json()
+        elapsed, current = body["current_stage_elapsed_hours"], body["stages"][body["inspection_stage"]]
+        assert abs(_hours_between(replay_ts, current["actual_start_ts"]) - elapsed) < 0.02
+        assert _hours_between(current["actual_end_ts"], replay_ts) > 0, s["shipment_id"]
+        assert _hours_between(body["p10_eta_ts"], replay_ts) > 0, s["shipment_id"]
+        running += elapsed > 0
+    assert running > 0
+
+
+def test_stage_split_adds_up_to_the_headline(client):
+    for s in client.get("/api/shipments?status=IN_TRANSIT&limit=300").json():
+        body = client.get(f"/api/shipments/{s['shipment_id']}/cascade").json()
+        stages, h = body["stages"], body["inspection_stage"]
+        known = stages[h - 1]["accumulated_delay_hours"]
+        predicted = sum(st["duration_residual_hours"] for st in stages[h:])
+        assert abs(known + predicted - body["p50_total_delay_hours"]) < 0.01 * (len(stages) + 1), s["shipment_id"]
+        assert stages[-1]["actual_end_ts"] == body["p50_eta_ts"]
+
+
+def test_explanation_parts_sum_to_the_stage_card(client):
+    parts = (
+        "base_value_hours", "upstream_inherited_delay_hours", "hub_congestion_hours",
+        "customs_cutoff_hours", "route_resistance_hours", "trip_adjustment_hours",
+    )
+    for s in client.get("/api/shipments?status=IN_TRANSIT&limit=15").json():
+        url = f"/api/shipments/{s['shipment_id']}"
+        body = client.get(f"{url}/cascade").json()
+        for st in body["stages"][body["inspection_stage"]:]:
+            exp = client.get(f"{url}/explain?stage_sequence={st['stage_sequence']}&inspection_stage={body['inspection_stage']}").json()
+            assert abs(sum(exp[p] for p in parts) - exp["predicted_residual_hours"]) < 0.01
+            assert abs(exp["predicted_residual_hours"] - st["duration_residual_hours"]) < 0.01

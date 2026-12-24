@@ -58,6 +58,9 @@ class StageCascadeResponse(BaseModel):
     stages: List[StageDetail]
     inspection_stage: int
     total_stages: Optional[int] = Field(default=5, description="Total stage count across the multi-stage journey")
+    current_stage_elapsed_hours: float = Field(
+        0.0, description="Hours the first predicted stage had been running at the replay clock"
+    )
     p10_eta_ts: str
     p50_eta_ts: str
     p90_eta_ts: str
@@ -118,4 +121,7 @@ class ShapAttributionBreakdown(BaseModel):
     hub_congestion_hours: float
     customs_cutoff_hours: float
     route_resistance_hours: float
+    trip_adjustment_hours: float = Field(
+        0.0, description="Shift that makes the stage forecasts add up to the trip-level ETA"
+    )
     top_features: List[ShapFeatureContribution]

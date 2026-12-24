@@ -221,18 +221,52 @@ def test_congestion_and_imputer_fallback_miss_rate_below_five_percent():
     assert miss_rate < 0.05, f"Node density fallback miss rate too high: {miss_rate:.2%}"
 
 
-def test_cascade_beats_naive_baselines_and_reports_the_direct_model():
+def test_served_forecast_beats_plan_heuristic_and_cascade():
     import json
     with open("docs/report/benchmark_metrics.json", "r", encoding="utf-8") as f:
         metrics = json.load(f)
 
     for name, h in metrics["horizons"].items():
-        cascade = h["chained_stage_cascade"]
-        for baseline in ("baseline_0_plan", "baseline_1_heuristic"):
-            assert cascade["mae"] < h[baseline]["mae"], f"{name}: {cascade['mae']} >= {baseline}"
-        # The direct model is a peer, not a strawman: require parity, not a win.
-        assert cascade["mae"] < 1.10 * h["baseline_2_direct"]["mae"], name
-        assert 0.75 <= cascade["interval_coverage_80"] <= 0.90, name
+        served = h["served_forecast"]
+        for other in ("baseline_0_plan", "baseline_1_heuristic", "cascade_alone"):
+            assert served["mae"] < h[other]["mae"], f"{name}: {served['mae']} >= {other}"
+        assert 0.75 <= served["interval_coverage_80"] <= 0.90, name
+        # Fitting the stages to the trip total must not cost accuracy on the stages themselves.
+        assert h["stage_split"]["mae_per_stage_served"] <= 1.02 * h["stage_split"]["mae_per_stage_cascade"], name
+    assert metrics["live"]["all"]["mae"] < metrics["live"]["all"]["mae_ignoring_elapsed"]
+
+
+def test_waiting_only_moves_the_arrival_later():
+    import joblib
+    from src.models.train import load_journeys
+
+    model = joblib.load(settings.models_dir / "arrival_model.joblib")
+    fe = FeatureExtractor()
+    journeys = load_journeys(settings.database_path)
+    checked = 0
+    for sid, ship in journeys.shipments.items():
+        if ship["status"] != "IN_TRANSIT":
+            continue
+        stages, h = journeys.stages[sid], int(ship["current_stage_sequence"])
+        done, nxt = stages[:h], stages[h]
+        feat = fe.extract_features_for_stage(
+            ship, done, h + 1, done[-1]["actual_end_ts"], float(nxt["scheduled_duration_hours"]),
+            nxt["stage_type"], target_nodes=(nxt["from_node"], nxt["to_node"]),
+        )
+        center, scale = model.predict(fe, feat, stages, h)
+        planned = sum(float(st["scheduled_duration_hours"]) for st in stages[h:])
+        previous = None
+        for elapsed in (0.0, 0.5, 2.0, 6.0, 24.0, 96.0):
+            f = model.forecast(center, scale, stages[h:], elapsed)
+            assert f.p10 <= f.median <= f.p90
+            assert planned + f.p10 > elapsed
+            assert 0.0 <= f.probability_above(1.0) <= 1.0
+            if previous is not None:
+                assert f.median >= previous.median and f.p10 >= previous.p10 - 1e-9
+                assert f.probability_above(1.0) >= previous.probability_above(1.0) - 1e-9
+            previous = f
+        checked += 1
+    assert checked > 20
 
 
 def test_min_five_stages_and_alpha1_origin_semantics():
