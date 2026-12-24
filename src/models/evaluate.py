@@ -281,7 +281,7 @@ def write_predictions(db_path: Path, models: TrainedModels, extractor: FeatureEx
             f"{r['shipment_id']}_H{h}_CASCADE", r["shipment_id"], h, "CHAINED_CASCADE", r["inspected_at"],
             offset(r["lo"]), r["eta_p50"], offset(r["hi"]), r["lo"], r["arrival"], r["hi"], r["prob"],
             shap["upstream_inherited_delay_hours"], shap["hub_congestion_hours"],
-            shap["customs_cutoff_hours"], shap["route_resistance_hours"],
+            shap["schedule_cutoff_hours"], shap["route_resistance_hours"],
         ))
     columns = [
         "prediction_id", "shipment_id", "inspection_stage", "model_type", "predicted_at_ts",

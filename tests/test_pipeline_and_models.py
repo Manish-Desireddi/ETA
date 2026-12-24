@@ -314,7 +314,7 @@ def test_feature_matrix_blended_shap_additivity():
         bucket_sum = (
             exp["bucketed_attributions"]["upstream_inherited_delay_hours"] +
             exp["bucketed_attributions"]["hub_congestion_hours"] +
-            exp["bucketed_attributions"]["customs_cutoff_hours"] +
+            exp["bucketed_attributions"]["schedule_cutoff_hours"] +
             exp["bucketed_attributions"]["route_resistance_hours"]
         )
         assert abs((base_val + bucket_sum) - pred_val) < 1e-3, (
@@ -358,7 +358,7 @@ def test_tree_shap_explainer_unseen_high_stage_fallback():
     bucket_sum = (
         exp["bucketed_attributions"]["upstream_inherited_delay_hours"] +
         exp["bucketed_attributions"]["hub_congestion_hours"] +
-        exp["bucketed_attributions"]["customs_cutoff_hours"] +
+        exp["bucketed_attributions"]["schedule_cutoff_hours"] +
         exp["bucketed_attributions"]["route_resistance_hours"]
     )
     assert abs((base_val + bucket_sum) - pred_val) < 1e-3

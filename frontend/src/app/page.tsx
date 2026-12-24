@@ -384,8 +384,8 @@ export default function DashboardPage() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            downstream_port_congestion_multiplier: params.congestionMult,
-            customs_dwell_offset_hours: params.dwellOffset,
+            hub_congestion_multiplier: params.congestionMult,
+            hub_dwell_offset_hours: params.dwellOffset,
             transit_speed_multiplier: params.speedMult,
             target_stage_seq: stageToSimulate,
           }),

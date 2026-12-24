@@ -5,10 +5,10 @@
 **Version:** 3.0.0 (October 2026)  
 
 ## 1. System Vision & Objective
-In modern multi-modal logistics networks, shipment delays rarely behave as isolated independent random variables. Instead, delays propagate sequentially across a Directed Acyclic Graph (DAG) of alternating transit corridors and processing hubs. When an upstream transport leg suffers a delay, the impact on subsequent legs can either be:
+In multi-leg road freight networks, shipment delays rarely behave as isolated independent random variables. Instead, delays propagate sequentially across a Directed Acyclic Graph (DAG) of alternating transit corridors and processing hubs. When an upstream transport leg suffers a delay, the impact on subsequent legs can either be:
 1. **Absorbed** via scheduled dwell buffer and slack capacity ($\alpha_k < 1.0$),
 2. **Propagated linearly** due to rigid transit schedules ($\alpha_k \approx 1.0$), or
-3. **Compound exponentially** if the shipment misses a departure tidal window, consolidation cutoff, customs operating shift, or encounters acute terminal queue congestion ($\alpha_k \gg 1.0$).
+3. **Compound exponentially** if the shipment misses a dispatch window or shift cutoff, or queues at a congested hub ($\alpha_k \gg 1.0$).
 
 The **CascadeETA System** combines a trip-level arrival model for the headline ETA with a **Chained Stage-Cascade LightGBM Quantile and Explainability Engine** that predicts stage duration residuals $\Delta d^{(k)}$, tracks dynamic propagation multipliers $\alpha_k$, quantifies prediction intervals $[P_{10}, P_{50}, P_{90}]$, computes calibrated SLA breach probabilities, and explains variance via TreeSHAP feature attributions.
 
@@ -19,7 +19,7 @@ The **CascadeETA System** combines a trip-level arrival model for the headline E
 ### 2.1 Journey Representation as a DAG
 Let a shipment journey $i$ be represented as an ordered sequence of $K$ discrete stages:
 $$\mathcal{S} = \{s_1, s_2, \dots, s_K\}$$
-where stages alternate between **Transit Edges** (e.g., Drayage, Ocean/Air corridor, Linehaul transit) and **Node Dwells** (e.g., Origin Hub consolidation, Port terminal dwell, Customs clearance, Delivery station staging).
+where stages alternate between **Transit Edges** (truck legs between hubs) and **Node Dwells** (time spent at a sorting or consolidation hub).
 
 For each stage $k \in \{1, \dots, K\}$:
 - $T_{\text{arr}}^{(k)}$: Timestamp of arrival at stage $k$.
@@ -40,7 +40,7 @@ $$\alpha_k = (1 + \gamma_k) + \frac{\epsilon^{(k)}}{\delta^{(k-1)}}$$
 
 - $\alpha_k < 1.0$: Upstream delay is attenuated ($\Delta d^{(k)} < 0$, e.g., dwell buffer slack absorbs the delay).
 - $\alpha_k = 1.0$: Upstream delay transferred without downstream distortion ($\Delta d^{(k)} = 0$).
-- $\alpha_k > 1.0$: Upstream delay compounds ($\Delta d^{(k)} > 0$, e.g., missed dispatch cutoff, terminal congestion queueing, or weekend shutdown).
+- $\alpha_k > 1.0$: Upstream delay compounds ($\Delta d^{(k)} > 0$, e.g., missed dispatch cutoff, hub congestion, or weekend shutdown).
 
 ### 2.3 Residual Modeling Target
 Under no circumstances does the system predict raw epoch timestamps directly. All regressors predict the stage duration residual:
@@ -74,8 +74,8 @@ $$\sum_{i=1}^M \phi_i = \widehat{\Delta d}^{(k)} - \mathbb{E}[\Delta d^{(k)}]$$
 The served stage forecast adds the trip-level adjustment described in Contract 1 as a separate term.
 These individual feature SHAP values are grouped into 4 high-level operational buckets:
 1. **Upstream Inherited Delay**: $\phi_{\text{accumulated\_delay}} + \phi_{\text{delay\_velocity}} + \phi_{\text{upstream\_dwell\_zscore}}$
-2. **Port / Hub Congestion Impact**: $\phi_{\text{node\_arrival\_density\_24h}} + \phi_{\text{congestion\_x\_dwell}} + \phi_{\text{queue\_utilization}}$
-3. **Customs & Schedule Cutoff Alignment**: $\phi_{\text{hours\_until\_next\_cutoff}} + \phi_{\text{is\_weekend\_arrival}} + \phi_{\text{arrival\_hour\_cyclical}}$
+2. **Hub Congestion Impact**: $\phi_{\text{node\_arrival\_density\_24h}} + \phi_{\text{congestion\_x\_dwell}} + \phi_{\text{queue\_utilization}}$
+3. **Dispatch Cutoff Timing**: $\phi_{\text{hours\_until\_next\_cutoff}} + \phi_{\text{is\_weekend\_arrival}} + \phi_{\text{arrival\_hour\_cyclical}}$
 4. **Route & Environmental Resistance**: $\phi_{\text{route\_hist\_delay}} + \phi_{\text{route\_duration\_cv}} + \phi_{\text{carrier\_reliability}}$
 
 ---

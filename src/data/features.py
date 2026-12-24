@@ -294,7 +294,7 @@ class FeatureExtractor:
     @staticmethod
     def calculate_cutoff_hours(projected_ts: datetime.datetime) -> float:
         """
-        Hours until next major dispatch/customs cutoff window (14:00 or 21:00 daily).
+        Hours until next major dispatch cutoff window (14:00 or 21:00 daily).
         Also captures Friday evening weekend shutdown cliff (Friday 20:00 -> Monday 08:00).
         """
         hour = projected_ts.hour + projected_ts.minute / 60.0

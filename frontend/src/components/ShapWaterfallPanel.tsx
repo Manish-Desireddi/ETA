@@ -12,7 +12,7 @@ export interface ShapBreakdown {
   realized_residual_hours?: number | null;
   upstream_inherited_delay_hours: number;
   hub_congestion_hours: number;
-  customs_cutoff_hours: number;
+  schedule_cutoff_hours: number;
   route_resistance_hours: number;
   trip_adjustment_hours?: number;
   top_features: Array<{
@@ -66,7 +66,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
     predicted_residual_hours,
     upstream_inherited_delay_hours,
     hub_congestion_hours,
-    customs_cutoff_hours,
+    schedule_cutoff_hours,
     route_resistance_hours,
     trip_adjustment_hours = 0,
     top_features,
@@ -85,8 +85,8 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
       desc: "Rolling 24h arrival density, queue utilization proxy, and congestion x dwell",
     },
     {
-      name: "Customs & Cutoff Rollover",
-      delta: customs_cutoff_hours,
+      name: "Dispatch Cutoff Timing",
+      delta: schedule_cutoff_hours,
       desc: "Hours until shift cutoff, Friday night cliff, and cyclical arrival hour",
     },
     {

@@ -84,7 +84,7 @@ flowchart TD
   - `CohortExplorer`: Filterable list of active shipments with risk tiers (LOW, ELEVATED, CRITICAL).
   - `CascadeTimelineDAG`: Connected node-edge DAG with $P_{10}\text{--}P_{90}$ uncertainty fan, $\alpha_k$ multipliers, and interactive horizon selector ($s \in \{1, 2, 3, 4\}$).
   - `ShapWaterfallPanel`: Cumulative floating waterfall chart visualizing additive hour contributions by category.
-  - `WhatIfSimulator`: Real-time interactive sliders adjusting port congestion, customs dwell, and transit speed.
+  - `WhatIfSimulator`: Real-time interactive sliders adjusting hub congestion, hub dwell, and transit speed.
   - `StateBanner`: Global operational status banner covering offline, slow network, and system states.
 
 ---

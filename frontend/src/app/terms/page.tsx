@@ -63,7 +63,7 @@ export default function TermsPage() {
               </div>
               <p className="font-sans text-xs text-[var(--text-secondary)]">
                 Represents a 10% probability that the shipment arrives earlier than this timestamp under optimal highway
-                speeds, green customs clearing, and zero facility queueing.
+                speeds, no waiting at dispatch, and zero facility queueing.
               </p>
             </div>
 
@@ -122,7 +122,7 @@ export default function TermsPage() {
               <strong className="text-[var(--text-primary)]">Hub Congestion Multiplier (0.5&times; &ndash; 3.0&times;):</strong> Scales 24-hour facility arrival density and Little&apos;s Law queue pressure proxies.
             </li>
             <li>
-              <strong className="text-[var(--text-primary)]">Customs &amp; Cutoff Offset (&minus;2.0h &ndash; +8.0h):</strong> Directly adjusts intermediate facility dwell buffers and shift cutoff windows.
+              <strong className="text-[var(--text-primary)]">Hub Dwell Offset (&minus;2.0h &ndash; +8.0h):</strong> Directly adjusts intermediate facility dwell buffers and shift cutoff windows.
             </li>
             <li>
               <strong className="text-[var(--text-primary)]">Transit Speed Multiplier (0.5&times; &ndash; 1.5&times;):</strong> Perturbs linehaul velocity and road resistance features.

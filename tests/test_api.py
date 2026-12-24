@@ -96,8 +96,8 @@ def test_simulate_counterfactual(client):
     s_id = list_resp.json()[0]["shipment_id"]
 
     payload = {
-        "downstream_port_congestion_multiplier": 1.5,
-        "customs_dwell_offset_hours": 3.0,
+        "hub_congestion_multiplier": 1.5,
+        "hub_dwell_offset_hours": 3.0,
         "transit_speed_multiplier": 0.8
     }
 
@@ -120,8 +120,8 @@ def test_neutral_slider_simulation_exact_zero_delta(client):
     s_id = list_resp.json()[0]["shipment_id"]
 
     neutral_payload = {
-        "downstream_port_congestion_multiplier": 1.0,
-        "customs_dwell_offset_hours": 0.0,
+        "hub_congestion_multiplier": 1.0,
+        "hub_dwell_offset_hours": 0.0,
         "transit_speed_multiplier": 1.0
     }
 
@@ -149,7 +149,7 @@ def test_explain_tree_shap(client):
     assert explanation["stage_sequence"] == 3
     assert "upstream_inherited_delay_hours" in explanation
     assert "hub_congestion_hours" in explanation
-    assert "customs_cutoff_hours" in explanation
+    assert "schedule_cutoff_hours" in explanation
     assert "route_resistance_hours" in explanation
     assert len(explanation["top_features"]) > 0
 
@@ -164,8 +164,8 @@ def test_multithreaded_duckdb_concurrency(client):
         r1 = client.get(f"/api/shipments/{shipment_id}/cascade")
         # 2. Simulate
         payload = {
-            "downstream_port_congestion_multiplier": 1.2,
-            "customs_dwell_offset_hours": 1.0,
+            "hub_congestion_multiplier": 1.2,
+            "hub_dwell_offset_hours": 1.0,
             "transit_speed_multiplier": 0.95
         }
         r2 = client.post(f"/api/shipments/{shipment_id}/simulate", json=payload)
@@ -188,8 +188,8 @@ def test_slider_perturbations_shift_breach_probability_and_cone_width(client):
 
     # 1. Neutral Baseline
     base_resp = client.post(f"/api/shipments/{s_id}/simulate", json={
-        "downstream_port_congestion_multiplier": 1.0,
-        "customs_dwell_offset_hours": 0.0,
+        "hub_congestion_multiplier": 1.0,
+        "hub_dwell_offset_hours": 0.0,
         "transit_speed_multiplier": 1.0
     })
     assert base_resp.status_code == 200
@@ -198,8 +198,8 @@ def test_slider_perturbations_shift_breach_probability_and_cone_width(client):
 
     # 2. High Congestion & High Dwell (Stress Test)
     stress_resp = client.post(f"/api/shipments/{s_id}/simulate", json={
-        "downstream_port_congestion_multiplier": 2.2,
-        "customs_dwell_offset_hours": 4.0,
+        "hub_congestion_multiplier": 2.2,
+        "hub_dwell_offset_hours": 4.0,
         "transit_speed_multiplier": 0.7
     })
     assert stress_resp.status_code == 200
@@ -213,8 +213,8 @@ def test_slider_perturbations_shift_breach_probability_and_cone_width(client):
 
     # 3. Speed Up (Express Mitigation)
     speed_resp = client.post(f"/api/shipments/{s_id}/simulate", json={
-        "downstream_port_congestion_multiplier": 0.8,
-        "customs_dwell_offset_hours": -1.0,
+        "hub_congestion_multiplier": 0.8,
+        "hub_dwell_offset_hours": -1.0,
         "transit_speed_multiplier": 1.3
     })
     assert speed_resp.status_code == 200
@@ -261,8 +261,8 @@ def test_simulate_with_target_stage_seq_returns_matching_shap(client):
         resp = client.post(
             f"/api/shipments/{s_id}/simulate?inspection_stage=1",
             json={
-                "downstream_port_congestion_multiplier": 1.5,
-                "customs_dwell_offset_hours": 1.0,
+                "hub_congestion_multiplier": 1.5,
+                "hub_dwell_offset_hours": 1.0,
                 "transit_speed_multiplier": 0.9,
                 "target_stage_seq": target_seq
             }
@@ -311,8 +311,8 @@ def test_simulation_creates_audit_log_in_eta_predictions(client):
     s_id = list_resp.json()[0]["shipment_id"]
 
     sim_payload = {
-        "downstream_port_congestion_multiplier": 1.4,
-        "customs_dwell_offset_hours": 2.0,
+        "hub_congestion_multiplier": 1.4,
+        "hub_dwell_offset_hours": 2.0,
         "transit_speed_multiplier": 0.85
     }
     resp = client.post(f"/api/shipments/{s_id}/simulate?inspection_stage=1", json=sim_payload)
@@ -556,8 +556,8 @@ def test_counterfactual_simulation_kinematic_parity(client):
     sim_resp = client.post(
         f"/api/shipments/{s_id}/simulate",
         json={
-            "downstream_port_congestion_multiplier": 1.0,
-            "customs_dwell_offset_hours": 0.0,
+            "hub_congestion_multiplier": 1.0,
+            "hub_dwell_offset_hours": 0.0,
             "transit_speed_multiplier": 0.7
         }
     )
@@ -586,8 +586,8 @@ def test_neutral_simulation_invariance_across_in_transit_shipments(client):
     assert shipments
 
     neutral_payload = {
-        "downstream_port_congestion_multiplier": 1.0,
-        "customs_dwell_offset_hours": 0.0,
+        "hub_congestion_multiplier": 1.0,
+        "hub_dwell_offset_hours": 0.0,
         "transit_speed_multiplier": 1.0
     }
 
@@ -623,8 +623,8 @@ def test_counterfactual_simulation_returns_simulated_risk_tier(client):
     sim_resp = client.post(
         f"/api/shipments/{s_id}/simulate",
         json={
-            "downstream_port_congestion_multiplier": 1.4,
-            "customs_dwell_offset_hours": 6.0,
+            "hub_congestion_multiplier": 1.4,
+            "hub_dwell_offset_hours": 6.0,
             "transit_speed_multiplier": 0.6
         }
     )
@@ -658,8 +658,8 @@ def test_stage_cascade_quantile_total_delay_bounds(client):
         assert p50 <= p90 + 1e-4, f"Quantile crossing p50 ({p50}) > p90 ({p90}) for {s_id}"
 
 @pytest.mark.parametrize("field,values,sign", [
-    ("downstream_port_congestion_multiplier", [0.5, 1.0, 1.5, 2.5, 5.0], 1),
-    ("customs_dwell_offset_hours", [0.0, 6.0, 24.0], 1),
+    ("hub_congestion_multiplier", [0.5, 1.0, 1.5, 2.5, 5.0], 1),
+    ("hub_dwell_offset_hours", [0.0, 6.0, 24.0], 1),
     ("transit_speed_multiplier", [0.5, 1.0, 1.5], -1),
 ])
 def test_simulator_is_monotone_in_each_slider(client, field, values, sign):
@@ -683,7 +683,7 @@ def test_simulator_is_monotone_in_each_slider(client, field, values, sign):
 
 def test_dwell_reduction_cannot_exceed_scheduled_dwell(client):
     s_id = client.get("/api/shipments?status=IN_TRANSIT&limit=1").json()[0]["shipment_id"]
-    body = client.post(f"/api/shipments/{s_id}/simulate", json={"customs_dwell_offset_hours": -10.0}).json()
+    body = client.post(f"/api/shipments/{s_id}/simulate", json={"hub_dwell_offset_hours": -10.0}).json()
     for st in body["simulated_stages"]:
         if st["status"] == "PREDICTED":
             assert st["actual_duration_hours"] >= 0.05
@@ -731,7 +731,7 @@ def test_stage_split_adds_up_to_the_headline(client):
 def test_explanation_parts_sum_to_the_stage_card(client):
     parts = (
         "base_value_hours", "upstream_inherited_delay_hours", "hub_congestion_hours",
-        "customs_cutoff_hours", "route_resistance_hours", "trip_adjustment_hours",
+        "schedule_cutoff_hours", "route_resistance_hours", "trip_adjustment_hours",
     )
     for s in client.get("/api/shipments?status=IN_TRANSIT&limit=15").json():
         url = f"/api/shipments/{s['shipment_id']}"
@@ -749,7 +749,7 @@ def test_dwell_offset_without_a_hub_stop_left_changes_nothing(client):
         body = client.get(f"{url}/cascade").json()
         if any(st["stage_type"] == "DWELL" for st in body["stages"][body["inspection_stage"]:]):
             continue
-        sim = client.post(f"{url}/simulate", json={"customs_dwell_offset_hours": 6.0}).json()
+        sim = client.post(f"{url}/simulate", json={"hub_dwell_offset_hours": 6.0}).json()
         assert sim["delta_delay_hours"] == 0.0 and sim["delta_breach_probability"] == 0.0
         for q in ("p10", "p50", "p90"):
             assert abs(_hours_between(sim[f"simulated_{q}_eta_ts"], body[f"{q}_eta_ts"])) < 0.01

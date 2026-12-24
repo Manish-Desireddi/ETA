@@ -121,7 +121,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             <span className="font-mono font-bold text-[var(--text-primary)]">{congestionMult.toFixed(1)}x Density</span>
           </div>
           <p className="text-xs text-[var(--text-muted)] mb-2.5">
-            Simulates yard queue backlog, dock door turnaround hold, or cross-dock transfer congestion
+            More or fewer trucks arriving at the remaining hubs than usual
           </p>
           <input
             id="congestion-slider"
@@ -135,9 +135,9 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             className="w-full accent-[var(--accent-primary)] cursor-pointer h-1.5 rounded-lg bg-[var(--surface-card)]"
           />
           <div className="flex justify-between text-xs font-mono text-[var(--text-muted)] mt-1">
-            <span>0.5x (Fluid Yard)</span>
+            <span>0.5x (Quiet hub)</span>
             <span>1.0x (Normal)</span>
-            <span>3.0x (Severe Gate Backlog)</span>
+            <span>3.0x (Backlog)</span>
           </div>
         </div>
 
@@ -158,7 +158,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
           <p id="dwell-slider-hint" className="text-xs text-[var(--text-muted)] mb-2.5">
             {noDwellLeft
               ? "No hub stops left after this horizon, so there is no dwell to change"
-              : "Simulates secondary security screening, conveyor sorter jam, or dispatch shift cutoff delay"}
+              : "Extra or saved time at each remaining hub, such as a sorting delay or a missed dispatch"}
           </p>
           <input
             id="dwell-slider"
@@ -193,7 +193,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             <span className="font-mono font-bold text-[var(--risk-low)]">{speedMult.toFixed(2)}x Speed</span>
           </div>
           <p className="text-xs text-[var(--text-muted)] mb-2.5">
-            Simulates corridor speedup to recover transit window vs. monsoon / highway bottleneck slowdown
+            Faster or slower driving on the remaining legs, such as traffic, weather or road works
           </p>
           <input
             id="speed-slider"

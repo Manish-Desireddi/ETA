@@ -3,8 +3,8 @@ Stage-Cascade TreeSHAP Decomposition Calculator.
 Decomposes LightGBM predictions into exact additive feature attributions in hours
 and groups them into four logistics operational buckets:
 1. Upstream Inherited Delay
-2. Port / Hub Congestion Impact
-3. Customs / Schedule Cutoff Alignment
+2. Hub Congestion Impact
+3. Schedule Cutoff Alignment
 4. Route & Resistance Dynamics
 Authored and engineered by Manish Kumar Desireddi.
 """
@@ -87,7 +87,7 @@ class StageCascadeTreeShapExplainer:
         bucketed_shaps = {
             "upstream_inherited_delay_hours": round(sum(feature_shaps.get(f, 0.0) for f in BUCKET_MAPPING["upstream_delay"]), 3),
             "hub_congestion_hours": round(sum(feature_shaps.get(f, 0.0) for f in BUCKET_MAPPING["hub_congestion"]), 3),
-            "customs_cutoff_hours": round(sum(feature_shaps.get(f, 0.0) for f in BUCKET_MAPPING["cutoff_alignment"]), 3),
+            "schedule_cutoff_hours": round(sum(feature_shaps.get(f, 0.0) for f in BUCKET_MAPPING["cutoff_alignment"]), 3),
             "route_resistance_hours": round(sum(feature_shaps.get(f, 0.0) for f in BUCKET_MAPPING["route_resistance"]), 3),
         }
 

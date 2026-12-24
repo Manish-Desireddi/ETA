@@ -18,7 +18,7 @@ Earlier versions of this report scored against partly imputed arrivals on 50 tri
 ## 1. Mathematical Formulation & Propagation Mechanics
 
 ### 1.1 Journey Representation as a DAG
-Let a shipment journey $i$ consist of an ordered sequence of $K$ stages $\mathcal{S} = \{s_1, \dots, s_K\}$ alternating between Transit Edges (drayage, ocean corridor, linehaul) and Dwell Nodes (consolidation hub, customs gate, sorting center).
+Let a shipment journey $i$ consist of an ordered sequence of $K$ stages $\mathcal{S} = \{s_1, \dots, s_K\}$ alternating between Transit Edges (truck legs between hubs) and Dwell Nodes (sorting and consolidation hubs).
 - $d_{\text{sched}}^{(k)}$: Scheduled stage duration in hours.
 - $d_{\text{act}}^{(k)}$: Realized stage duration in hours.
 - $\Delta d^{(k)} = d_{\text{act}}^{(k)} - d_{\text{sched}}^{(k)}$: Stage duration residual shock.
