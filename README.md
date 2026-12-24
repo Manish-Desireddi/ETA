@@ -206,8 +206,8 @@ Each row rebuilds the plan, thresholds, priors and models using only trips that 
 ## 5. Quickstart Guide
 
 ### 5.1 Prerequisites
-- Python 3.10+
-- Node.js 18+ and npm 9+
+- Python 3.12+ (the pinned packages need it)
+- Node.js 20+ and npm 9+
 
 ### 5.2 Environment Setup
 ```bash
@@ -258,7 +258,7 @@ Open `http://localhost:3000` to interact with the CascadeETA Control Plane (Next
 python -m pytest tests/ -v
 ```
 
-Every push to `main` and every pull request runs the full suite against the raw feed, the frontend type check and production build, and a Docker build that must start and return a live forecast (`.github/workflows/ci.yml`).
+Every push to `main` and every pull request runs the full suite against the raw feed, the frontend type check and production build, an `npm audit` for high-severity issues, and a Docker build that must start and return a live forecast under Render's free-plan limits (`.github/workflows/ci.yml`).
 
 ---
 
@@ -344,11 +344,20 @@ The repository is pre-configured for deployment on Hugging Face Spaces using the
 4. In Space or Cloud settings, configure:
    - `CORS_ALLOWED_ORIGINS`: `https://<your-vercel-domain>.vercel.app,http://localhost:3000` to authorize requests from your Vercel deployment.
 
-### 7.2 Next.js Frontend on Vercel
+### 7.2 FastAPI Backend on Render
+Create a Python web service from this repository with:
+- **Build command:** `pip install -r requirements.txt`
+- **Start command:** `uvicorn src.api.main:app --host 0.0.0.0 --port $PORT --workers 1`
+- **`PYTHON_VERSION`:** `3.12.16`. The variable overrides `.python-version`, and the pinned packages do not install on 3.11.
+- **`CORS_ALLOWED_ORIGINS`:** your Vercel domain.
+
+A free instance (512 MB, 0.15 CPU) sleeps when idle and takes about a minute to start. The dashboard shows a notice while it starts and loads by itself. Many wake-ups in a short time can make Render answer `429`; opening the service URL in a browser clears that.
+
+### 7.3 Next.js Frontend on Vercel
 1. Import the repository into [Vercel](https://vercel.com/new).
 2. Set the **Root Directory** to `frontend`.
 3. Set the required production environment variables:
-   - `BACKEND_URL`: `https://<your-space-name>.hf.space` (used for Next.js server-side `/api/*` rewrites and SSR).
+   - `BACKEND_URL`: the backend URL from 7.1 or 7.2 (used for Next.js server-side `/api/*` rewrites and SSR).
    - `NEXT_PUBLIC_BACKEND_URL`: `https://<your-space-name>.hf.space` (used for client-side direct calls and CSP `connect-src`).
    - `NEXT_PUBLIC_APP_URL`: `https://<your-vercel-domain>.vercel.app` (used for canonical telemetry and metadata).
 4. Deploy. The Next.js control plane proxies API requests through the guarded client with the guarded API client.

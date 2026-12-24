@@ -50,6 +50,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm audit --audit-level=high
       - run: npx tsc --noEmit
       - run: npm run build
 
@@ -62,8 +63,9 @@ jobs:
       - run: docker build -t cascade-eta .
       - name: Start the container and forecast a live trip
         run: |
-          docker run -d --name cascade-eta -p 127.0.0.1:7860:7860 cascade-eta
-          curl -sSf --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null http://127.0.0.1:7860/api/health
+          # Render's free plan: 512 MB and 0.15 CPU. Startup must stay usable there.
+          docker run -d --name cascade-eta --memory 512m --cpus 0.15 -p 127.0.0.1:7860:7860 cascade-eta
+          curl -sSf --retry 45 --retry-delay 2 --retry-all-errors -o /dev/null http://127.0.0.1:7860/api/health
           trip=$(curl -sSf "http://127.0.0.1:7860/api/shipments?status=IN_TRANSIT&limit=1" | jq -er '.[0].shipment_id')
           curl -sSf "http://127.0.0.1:7860/api/shipments/$trip/cascade" | jq -e '.p50_eta_ts'
       - name: Container logs
