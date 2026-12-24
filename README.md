@@ -142,10 +142,10 @@ The served forecast is one trip-level LightGBM for the headline ETA, interval an
 
 | Forecast made | 80% interval coverage | Interval width (h) | Late-risk AUC | Brier | Brier of base rate |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| After stage 1 | 83% | 2.8 | 0.85 | 0.083 | 0.122 |
-| After stage 2 | 83% | 2.7 | 0.86 | 0.081 | 0.122 |
+| After stage 1 | 83% | 2.8 | 0.85 | 0.082 | 0.122 |
+| After stage 2 | 82% | 2.7 | 0.86 | 0.080 | 0.122 |
 | After stage 3 | 82% | 2.6 | 0.87 | 0.075 | 0.122 |
-| After stage 4 | 81% | 2.4 | 0.88 | 0.074 | 0.122 |
+| After stage 4 | 82% | 2.4 | 0.88 | 0.074 | 0.122 |
 
 - **Against the plan:** the served forecast cuts MAE by 12% after stage 1 and 7% after stage 4. Most of the accuracy comes from planning each leg on its own history.
 - **Against the cascade alone:** lower error at every stage. The gap is statistically clear after stage 2 only. Fitting the stages to the trip total also lowers the error of the individual stages slightly.
@@ -164,8 +164,8 @@ A forecast made at the last scan goes stale while the next stage runs. The serve
 
 | Hourly snapshots while a stage runs | Forecasts | MAE ignoring the wait | MAE served | Median error | 80% interval coverage | ETAs already past if the wait is ignored |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| All | 2,508 | 1.49 | **1.22** | 0.72 | 82% | 8% |
-| Stage already over its typical time | 540 | 3.12 | **1.75** | 0.85 | 79% | 33% |
+| All | 2,508 | 1.49 | **1.23** | 0.72 | 82% | 8% |
+| Stage already over its typical time | 540 | 3.12 | **1.75** | 0.90 | 78% | 33% |
 
 The interval gets extra width here, measured on held-out training trips: ruling errors out assumes later stages run to plan, but trips often win time back.
 
@@ -175,19 +175,43 @@ Each row rebuilds the plan, thresholds, priors and models using only trips that 
 
 | Trained on trips arrived by | Train / test trips | Served MAE (h), stages 1 to 4 | Cascade alone (h) | Plan (h) | Coverage | Live MAE / coverage |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2018-09-22 03:58 | 1,050 / 354 | 1.34 / 1.27 / 1.16 / 1.04 | 1.33 / 1.30 / 1.15 / 1.05 | 1.47 / 1.39 / 1.25 / 1.11 | 78% / 81% / 82% / 85% | 1.81 / 84% |
-| 2018-09-25 22:05 | 1,487 / 353 | 1.06 / 0.97 / 0.92 / 0.91 | 1.11 / 1.06 / 0.98 / 0.99 | 1.23 / 1.15 / 1.06 / 1.02 | 82% / 83% / 81% / 81% | 1.24 / 83% |
-| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.91 / 0.86 / 0.83 / 0.77 | 0.94 / 0.91 / 0.87 / 0.79 | 1.04 / 0.96 / 0.93 / 0.83 | 83% / 83% / 82% / 81% | 1.22 / 82% |
+| 2018-09-22 03:58 | 1,050 / 354 | 1.34 / 1.27 / 1.16 / 1.04 | 1.33 / 1.30 / 1.15 / 1.05 | 1.47 / 1.39 / 1.25 / 1.11 | 77% / 79% / 82% / 85% | 1.83 / 85% |
+| 2018-09-25 22:05 | 1,487 / 353 | 1.06 / 0.97 / 0.92 / 0.91 | 1.11 / 1.06 / 0.98 / 0.99 | 1.23 / 1.15 / 1.06 / 1.02 | 81% / 83% / 81% / 81% | 1.25 / 83% |
+| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.91 / 0.86 / 0.83 / 0.77 | 0.94 / 0.91 / 0.87 / 0.79 | 1.04 / 0.96 / 0.93 / 0.83 | 83% / 82% / 82% / 82% | 1.23 / 82% |
 
 ### Late-risk calibration
 
 | Predicted late risk | Forecasts | Mean predicted | Observed late |
 | :--- | ---: | ---: | ---: |
-| 0% to 10% | 1,098 | 5% | 3% |
-| 10% to 30% | 490 | 17% | 14% |
-| 30% to 60% | 167 | 42% | 37% |
-| 60% to 80% | 47 | 70% | 57% |
-| 80% to 100% | 78 | 94% | 97% |
+| 0% to 10% | 1,103 | 5% | 3% |
+| 10% to 30% | 488 | 17% | 14% |
+| 30% to 60% | 159 | 42% | 38% |
+| 60% to 80% | 48 | 69% | 52% |
+| 80% to 100% | 82 | 94% | 96% |
+
+### Where forecasts are weaker
+
+| Trips | Test trips | MAE (h) | 80% interval coverage | Observed late | Mean predicted late |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Up to 4 typical hours | 73 | 0.42 | 83% | 20% | 24% |
+| 4 to 8 hours | 218 | 0.82 | 84% | 18% | 19% |
+| 8 to 16 hours | 116 | 0.98 | 81% | 9% | 11% |
+| Over 16 hours | 63 | 1.16 | 80% | 3% | 8% |
+| New route | 58 | 1.06 | 77% | 36% | 30% |
+| Known route | 412 | 0.81 | 83% | 11% | 15% |
+
+Interval width is calibrated separately for each trip length on held-out training trips. New routes have no past trips in training; their error was also higher in both backtests, so the workspace marks them.
+
+### Alert levels
+
+| Alert at late risk of | Late trips caught | Alerts that were right |
+| :--- | ---: | ---: |
+| 20% | 73% | 45% |
+| 30% | 62% | 57% |
+| 45% | 48% | 69% |
+| 60% | 39% | 80% |
+
+Users choose the level in the alerts panel; it starts at 30%. Shares count one forecast after each of the first four stages.
 
 ### Simulator effects
 
@@ -213,7 +237,7 @@ The feed has no coordinates. Positions in `data/hub_locations.csv` come from Geo
 - **Dispatch timing:** hubs send out most trucks between 01:00 and 05:00 and run through the weekend, so the wait for the next departures is learned from training departures, not from fixed cutoff hours.
 - **Hub load:** counts every truck in the feed, not only the modelled trips.
 - **Rollout-aware training:** later stages are trained on predicted upstream state, which is what they see at inference.
-- **Intervals and late risk:** both are read from the out-of-fold errors of the trip model, scaled by its predicted P10 to P90 width. While a stage is running the interval also gets a margin fitted on hourly looks at held-out training trips.
+- **Intervals and late risk:** both are read from the out-of-fold errors of the trip model, scaled by its predicted P10 to P90 width and a factor for the trip's length. While a stage is running the interval also gets a margin fitted on hourly looks at held-out training trips.
 - **Tuning:** sharing one trip model across stages, the interval scaling, the handling of elapsed time, the margin on live intervals and dropping the separate late-risk classifier were all chosen on a chronological split inside the training window. So were the weights of the cascade's central estimate. The definition of "typical duration" was revised after seeing headline test results, so treat small differences between versions with care.
 
 **Known limits:** the feed covers 24 days, so there is no seasonality. Simulator effects are averages over past trips, not results of controlled tests.

@@ -19,6 +19,10 @@ from src.models.cascade import FEATURE_COLUMNS, MIN_STAGE_HOURS, booster_predict
 
 N_FOLDS = 5
 MIN_SCALE_HOURS = 0.5
+# Trips up to 4, 8 and 16 typical hours, and longer ones, get their own range width.
+TRIP_LENGTH_EDGES = (4.0, 8.0, 16.0)
+# A spread read from fewer forecasts than this is mostly noise.
+MIN_GROUP_ROWS = 100
 # Conditioning on a very long wait leaves few historical errors; keep enough to read a tail from.
 MIN_TAIL_ERRORS = 20
 # The live margin is phased in over this long, so the range does not jump right after a scan.
@@ -37,6 +41,19 @@ def _new_regressor(head: str) -> lgb.LGBMRegressor:
 
 def _scale(p10: np.ndarray, p90: np.ndarray) -> np.ndarray:
     return np.maximum(MIN_SCALE_HOURS, p90 - p10)
+
+
+def _length_group(planned_hours: np.ndarray) -> np.ndarray:
+    return np.digitize(planned_hours, TRIP_LENGTH_EDGES)
+
+
+def _planned_hours(stages: Sequence[dict]) -> float:
+    return sum(float(st["scheduled_duration_hours"]) for st in stages)
+
+
+def _spread(errors: np.ndarray) -> float:
+    low, high = np.quantile(errors, (0.1, 0.9))
+    return float(high - low)
 
 
 @dataclass(frozen=True)
@@ -70,6 +87,8 @@ class TripArrivalModel:
         self.heads: Dict[str, lgb.LGBMRegressor] = {}
         # Sorted out-of-fold errors in units of the predicted P10-P90 width.
         self.errors: np.ndarray = np.empty(0)
+        # Per trip-length group: how much wider or narrower its errors run than the predicted width.
+        self.length_factors: np.ndarray = np.ones(len(TRIP_LENGTH_EDGES) + 1)
         # Extra (low, high) width, in the same units, while a stage is running.
         self.live_margin: Tuple[float, float] = (0.0, 0.0)
 
@@ -104,6 +123,14 @@ class TripArrivalModel:
             for head, pred in held_out.items():
                 pred[out_idx] = _new_regressor(head).fit(X[fit_idx], y[fit_idx]).predict(X[out_idx])
         scale = _scale(held_out["p10"], held_out["p90"])
+        group = _length_group(np.array([_planned_hours(stages_by_shipment[sid]) for sid in rows["shipment_id"]]))
+        errors = (y - held_out["median"]) / scale
+        overall = _spread(errors)
+        self.length_factors = np.array([
+            _spread(errors[group == g]) / overall if (group == g).sum() >= MIN_GROUP_ROWS else 1.0
+            for g in range(len(self.length_factors))
+        ])
+        scale = scale * self.length_factors[group]
         self.errors = np.sort((y - held_out["median"]) / scale)
         self.live_margin = self._fit_live_margin(
             y, held_out["median"], scale,
@@ -146,7 +173,8 @@ class TripArrivalModel:
         row = [features[c] for c in FEATURE_COLUMNS] + self.downstream_context(extractor, stages, horizon)
         X = np.array([row])
         head = {name: float(booster_predict(model, X)[0]) for name, model in self.heads.items()}
-        return head["median"], float(_scale(head["p10"], head["p90"]))
+        factor = self.length_factors[_length_group(_planned_hours(stages))]
+        return head["median"], float(_scale(head["p10"], head["p90"]) * factor)
 
     def forecast(
         self, center: float, scale: float, remaining: Sequence[dict], elapsed_hours: float = 0.0

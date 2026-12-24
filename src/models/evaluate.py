@@ -34,7 +34,7 @@ from src.config import settings
 from src.data.features import FeatureExtractor
 from src.data.pipeline import run_pipeline
 from src.data.schema import get_db_connection
-from src.models.arrival import apply_adjustments, stage_adjustments
+from src.models.arrival import TRIP_LENGTH_EDGES, apply_adjustments, stage_adjustments
 from src.models.baselines import NaiveConstantOffsetBaseline
 from src.models.explainer import StageCascadeTreeShapExplainer
 from src.models.risk import late_risk
@@ -43,6 +43,8 @@ from src.models.train import JourneyStore, TrainedModels, load_journeys, save_mo
 
 HORIZONS = (1, 2, 3, 4)
 LIVE_STEP_HOURS = 1.0
+# Risk levels a dispatcher can choose to be alerted at.
+ALERT_LEVELS = (0.2, 0.3, 0.45, 0.6)
 # (train quantile, test-end quantile) of departures; the last origin is the headline split.
 BACKTEST_ORIGINS = ((0.50, 0.65), (0.65, 0.80))
 
@@ -115,6 +117,47 @@ def reliability_table(y: np.ndarray, probs: np.ndarray) -> List[Dict[str, Any]]:
     return table
 
 
+def alert_table(y: np.ndarray, probs: np.ndarray) -> List[Dict[str, Any]]:
+    """For each alert level: the share of late trips it flags and the share of its flags that are late."""
+    table = []
+    for level in ALERT_LEVELS:
+        flagged = probs >= level
+        hits = int((flagged & (y == 1)).sum())
+        table.append({
+            "level": level, "n_flagged": int(flagged.sum()),
+            "late_caught": round(hits / max(1, int(y.sum())), 3),
+            "flags_correct": round(hits / max(1, int(flagged.sum())), 3),
+        })
+    return table
+
+
+def error_block(part: pl.DataFrame) -> Dict[str, Any]:
+    y = part["y"].to_numpy()
+    covered = (y >= part["lo"].to_numpy()) & (y <= part["hi"].to_numpy())
+    return {
+        "n_shipments": part["shipment_id"].n_unique(), "n_forecasts": len(part),
+        "mae": point_metrics(y, part["arrival"].to_numpy())["mae"],
+        "interval_coverage_80": round(float(covered.mean()), 3),
+        "late_rate": round(float(part["late"].mean()), 3),
+        "mean_late_probability": round(float(part["prob"].mean()), 3),
+    }
+
+
+def summarize_segments(scores: pl.DataFrame) -> Dict[str, Any]:
+    edges = (0.0, *TRIP_LENGTH_EDGES, float("inf"))
+    by_length = {}
+    for lo, hi in zip(edges, edges[1:]):
+        part = scores.filter((pl.col("planned_hours") >= lo) & (pl.col("planned_hours") < hi))
+        if len(part):
+            by_length[f"{lo:g}h+" if hi == float("inf") else f"{lo:g}-{hi:g}h"] = error_block(part)
+    by_route = {
+        name: error_block(part)
+        for name, part in (("new", scores.filter(pl.col("route_trips") == 0)), ("known", scores.filter(pl.col("route_trips") > 0)))
+        if len(part)
+    }
+    return {"trip_length": by_length, "route_history": by_route}
+
+
 def score_journeys(
     models: TrainedModels, extractor: FeatureExtractor, journeys: JourneyStore, test_df: pl.DataFrame,
     heuristic: NaiveConstantOffsetBaseline,
@@ -156,6 +199,7 @@ def score_journeys(
             actual = [float(st["duration_residual_hours"]) for st in stages[h:]]
             rows.append({
                 "shipment_id": sid, "horizon": h,
+                "planned_hours": sum(plan.values()), "route_trips": extractor.route_trip_count(ship["route_id"]),
                 "inspected_at": done[-1]["actual_end_ts"],
                 "eta_p50": served[-1]["projected_end_ts"],
                 "y": y,
@@ -224,6 +268,8 @@ def summarize(scores: pl.DataFrame) -> Dict[str, Any]:
         "overall_late_risk": classifier_metrics(late, prob),
         "undecided_late_risk": classifier_metrics(late[open_mask], prob[open_mask]),
         "reliability": reliability_table(late, prob),
+        "alert_levels": alert_table(late, prob),
+        "segments": summarize_segments(scores),
     }
 
 
@@ -254,6 +300,7 @@ def run_backtest_origin(origin) -> Dict[str, Any]:
         "n_train_shipments": meta["n_train_shipments"], "n_test_shipments": meta["n_test_shipments"],
         "overall_late_risk": summary["overall_late_risk"],
         "live": summarize_live(live)["all"],
+        "segments": summary["segments"],
         "horizons": {
             name: {
                 "served_mae": h["served_forecast"]["mae"],

@@ -71,6 +71,7 @@ class StageCascadeResponse(BaseModel):
     stages: List[StageDetail]
     inspection_stage: int
     total_stages: Optional[int] = Field(default=5, description="Total stage count across the multi-stage journey")
+    route_trips_seen: int = Field(..., description="Past trips on this route that the model learned from")
     current_stage_elapsed_hours: float = Field(
         0.0, description="Hours the first predicted stage had been running at the replay clock"
     )

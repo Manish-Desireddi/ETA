@@ -242,6 +242,10 @@ class FeatureExtractor:
             (sums[n] - sums[n - recent]) / recent,
         )
 
+    def route_trip_count(self, route_id: str) -> int:
+        """Completed training trips on this route."""
+        return int(self._route_raw.get(route_id, (0.0,))[0])
+
     def _route_prior(self, route_id: str, exclude_sid: Optional[str]) -> Dict[str, float]:
         """Laplace-smoothed route priors; exclude_sid removes that shipment's whole target fold."""
         n, sum_delay, sum_dur, sum_dur2 = self._route_raw.get(route_id, (0.0, 0.0, 0.0, 0.0))

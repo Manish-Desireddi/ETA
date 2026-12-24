@@ -459,3 +459,15 @@ def test_placed_hubs_never_contradict_the_road_distances():
         for a in neighbours if a in position for b, road_km in neighbours[a] if b in position
     )
     assert longest <= TOLERANCE_KM + 0.1
+
+
+def test_ranges_hold_for_every_trip_length_and_alert_levels_trade_off():
+    import json
+    from src.config import settings
+    report = json.loads(settings.benchmark_metrics_path.read_text(encoding="utf-8"))
+    for name, block in report["segments"]["trip_length"].items():
+        assert 0.75 < block["interval_coverage_80"] < 0.90, (name, block)
+    levels = report["alert_levels"]
+    for lower, higher in zip(levels, levels[1:]):
+        assert lower["late_caught"] >= higher["late_caught"]
+        assert lower["n_flagged"] >= higher["n_flagged"]

@@ -3,10 +3,10 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { CohortExplorer, ShipmentSummary } from "../components/CohortExplorer";
-import { CascadeTimelineDAG, StageCascadeData } from "../components/CascadeTimelineDAG";
+import { ActiveScenario, CascadeTimelineDAG, StageCascadeData } from "../components/CascadeTimelineDAG";
 import type { ShapBreakdown } from "../components/ShapWaterfallPanel";
 import type { SimulationResult } from "../components/WhatIfSimulator";
-import { AlertsMenu } from "../components/AlertsMenu";
+import { AlertLevel, AlertsMenu } from "../components/AlertsMenu";
 import { RouteMap } from "../components/RouteMap";
 import { StateBanner, UIStateType } from "../components/StateBanner";
 import { apiFetch, ApiError } from "../lib/api";
@@ -63,6 +63,8 @@ interface HealthTelemetry {
   brier_score: number;
   replay_ts: string;
   model_horizon_mae: Record<string, number>;
+  alert_levels: AlertLevel[];
+  route_error_hours: { new?: number; known?: number };
 }
 
 const STARTING_NOTICE_MS = 4000;
@@ -75,6 +77,10 @@ export default function DashboardPage() {
   const [inspectionHorizon, setInspectionHorizon] = useState<number>(3);
   const [shapData, setShapData] = useState<ShapBreakdown | null>(null);
   const [simulatedShap, setSimulatedShap] = useState<ShapBreakdown | null>(null);
+  const [scenario, setScenario] = useState<ActiveScenario | null>(null);
+  // Changing the key returns the simulator's sliders to neutral.
+  const [simulatorKey, setSimulatorKey] = useState(0);
+  const viewRef = React.useRef("");
 
   const [healthData, setHealthData] = useState<HealthTelemetry | null>(null);
   const [isBackendOnline, setIsBackendOnline] = useState<boolean>(true);
@@ -298,6 +304,7 @@ export default function DashboardPage() {
       }
 
       setCascadeData(data);
+      setScenario(null);
       if (data?.stages && data.stages.length > 0) {
         setSelectedStageSeq((prev) => Math.min(prev, data.stages.length));
       }
@@ -377,6 +384,7 @@ export default function DashboardPage() {
     targetStageSeq?: number;
   }): Promise<SimulationResult | null> => {
     if (!selectedShipmentId) return null;
+    const requestedView = viewRef.current;
     try {
       setIsSimulating(true);
       const stageToSimulate = params.targetStageSeq ?? selectedStageSeq;
@@ -394,6 +402,20 @@ export default function DashboardPage() {
         }
       );
 
+      // The user moved to another trip or horizon while this ran; its result belongs to neither.
+      if (viewRef.current !== requestedView) return null;
+
+      setScenario({
+        changes: [
+          params.speedMult !== 1 && `Driving speed ${params.speedMult.toFixed(2)}x`,
+          params.dwellOffset !== 0 && `${params.dwellOffset > 0 ? "+" : ""}${params.dwellOffset.toFixed(1)}h at each hub stop`,
+          params.congestionMult !== 1 && `Hub load ${params.congestionMult.toFixed(1)}x`,
+        ]
+          .filter(Boolean)
+          .join(", "),
+        forecastDelayHours: simResult.baseline_p50_delay_hours,
+        forecastEtaTs: simResult.baseline_p50_eta_ts,
+      });
       if (cascadeData) {
         setCascadeData((prev) => {
           if (!prev) return null;
@@ -444,6 +466,7 @@ export default function DashboardPage() {
   // Reset Counterfactual simulation back to baseline empirical projections
   const handleResetSimulation = useCallback(() => {
     setSimulatedShap(null);
+    setSimulatorKey((k) => k + 1);
     setUiState(null);
     trackEvent("SIMULATION", "RESET_COUNTERFACTUAL", {
       shipment_id: selectedShipmentId || "unknown",
@@ -456,6 +479,8 @@ export default function DashboardPage() {
   const selectedShipment = useMemo(() => {
     return shipments.find((s) => s.shipment_id === selectedShipmentId);
   }, [shipments, selectedShipmentId]);
+
+  viewRef.current = `${selectedShipmentId}:${inspectionHorizon}`;
 
   const selectShipment = (id: string) => {
     setSelectedShipmentId(id);
@@ -542,7 +567,7 @@ export default function DashboardPage() {
             </span>
           </div>
 
-          <AlertsMenu shipments={shipments} onSelectShipment={selectShipment} />
+          <AlertsMenu shipments={shipments} levels={healthData?.alert_levels ?? []} onSelectShipment={selectShipment} />
 
           {/* Theme Toggle Button */}
           <button
@@ -617,7 +642,7 @@ export default function DashboardPage() {
 
       <p role="status" className="sr-only">
         {cascadeData && !isLoadingCascade
-          ? `${formatShipmentId(cascadeData.shipment.shipment_id)}: arrival ${formatFeedTime(cascadeData.p50_eta_ts)}, late risk ${Math.round(cascadeData.sla_breach_probability * 100)}%`
+          ? `${scenario ? "Scenario for " : ""}${formatShipmentId(cascadeData.shipment.shipment_id)}: arrival ${formatFeedTime(cascadeData.p50_eta_ts)}, late risk ${Math.round(cascadeData.sla_breach_probability * 100)}%`
           : ""}
       </p>
 
@@ -669,6 +694,9 @@ export default function DashboardPage() {
               });
             }}
             isLoading={isLoadingCascade}
+            scenario={scenario}
+            onExitScenario={handleResetSimulation}
+            routeErrorHours={healthData?.route_error_hours}
             routeMap={
               <RouteMap
                 cascade={cascadeData}
@@ -735,6 +763,7 @@ export default function DashboardPage() {
               />
             ) : (
               <WhatIfSimulator
+                key={simulatorKey}
                 shipmentId={selectedShipmentId}
                 onSimulate={handleSimulate}
                 onReset={handleResetSimulation}

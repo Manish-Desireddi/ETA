@@ -6,6 +6,17 @@ import type { ShipmentSummary } from "./CohortExplorer";
 import { formatFeedTime, formatRoute, formatShipmentId } from "../lib/formatters";
 
 const SEEN_KEY = "cascade-eta-seen-alerts";
+const LEVEL_KEY = "cascade-eta-alert-level";
+const DEFAULT_LEVEL = 0.3;
+
+/** How each level did on the test trips; measured by src/models/evaluate.py. */
+export interface AlertLevel {
+  level: number;
+  late_caught: number;
+  flags_correct: number;
+}
+
+const percent = (share: number) => `${Math.round(share * 100)}%`;
 
 interface TripAlert {
   /** Changes when the trip gets a new reason, so a dismissed trip can alert again. */
@@ -14,9 +25,9 @@ interface TripAlert {
   reasons: string[];
 }
 
-function toAlert(s: ShipmentSummary): TripAlert | null {
+function toAlert(s: ShipmentSummary, level: number): TripAlert | null {
   if (s.status !== "IN_TRANSIT") return null;
-  const late = s.risk_tier === "CRITICAL";
+  const late = (s.sla_breach_probability ?? 0) >= level;
   const stalled = Boolean(s.stalled_hours);
   if (!late && !stalled) return null;
   const reasons = [];
@@ -27,16 +38,20 @@ function toAlert(s: ShipmentSummary): TripAlert | null {
 
 interface AlertsMenuProps {
   shipments: ShipmentSummary[];
+  levels: AlertLevel[];
   onSelectShipment: (id: string) => void;
 }
 
-export const AlertsMenu: React.FC<AlertsMenuProps> = ({ shipments, onSelectShipment }) => {
+export const AlertsMenu: React.FC<AlertsMenuProps> = ({ shipments, levels, onSelectShipment }) => {
   const panelRef = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState<Set<string>>(new Set());
+  const [level, setLevel] = useState(DEFAULT_LEVEL);
 
   useEffect(() => {
     try {
       setSeen(new Set(JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]")));
+      const saved = Number(localStorage.getItem(LEVEL_KEY));
+      if (saved > 0 && saved < 1) setLevel(saved);
     } catch {
       // Unreadable storage only means every alert counts as new.
     }
@@ -45,12 +60,23 @@ export const AlertsMenu: React.FC<AlertsMenuProps> = ({ shipments, onSelectShipm
   const alerts = useMemo(
     () =>
       shipments
-        .map(toAlert)
+        .map((s) => toAlert(s, level))
         .filter((a): a is TripAlert => a !== null)
         .sort((a, b) => (b.shipment.sla_breach_probability ?? 0) - (a.shipment.sla_breach_probability ?? 0)),
-    [shipments]
+    [shipments, level]
   );
   const unseen = alerts.filter((a) => !seen.has(a.key));
+
+  const measured = levels.find((l) => l.level === level);
+
+  const changeLevel = (next: number) => {
+    setLevel(next);
+    try {
+      localStorage.setItem(LEVEL_KEY, String(next));
+    } catch {
+      // Private browsing: the choice lasts until the page closes.
+    }
+  };
 
   const markSeen = (keys: string[]) => {
     // Only current alerts are kept, so the stored list cannot grow without limit.
@@ -102,9 +128,33 @@ export const AlertsMenu: React.FC<AlertsMenuProps> = ({ shipments, onSelectShipm
             Mark all seen
           </button>
         </div>
+        {levels.length > 0 && (
+          <div className="px-4 py-3 border-b border-[var(--border-default)] text-xs text-[var(--text-secondary)]">
+            <label className="flex items-center justify-between gap-2 font-semibold text-[var(--text-primary)]">
+              Alert me when late risk reaches
+              <select
+                value={level}
+                onChange={(e) => changeLevel(Number(e.target.value))}
+                className="min-h-8 px-2 rounded-md border border-[var(--border-default)] bg-[var(--surface-base)] cursor-pointer"
+              >
+                {levels.map((l) => (
+                  <option key={l.level} value={l.level}>
+                    {percent(l.level)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {measured && (
+              <p className="mt-1.5" role="status">
+                In testing, this level caught {percent(measured.late_caught)} of late trips, and{" "}
+                {percent(measured.flags_correct)} of its alerts were right.
+              </p>
+            )}
+          </div>
+        )}
         {alerts.length === 0 ? (
           <p className="px-4 py-6 text-xs text-[var(--text-muted)]">
-            No truck on the road is likely to be late or stuck.
+            No truck on the road reaches this level or is stuck.
           </p>
         ) : (
           <ul>

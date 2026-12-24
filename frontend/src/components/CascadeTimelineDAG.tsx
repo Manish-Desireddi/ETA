@@ -83,6 +83,7 @@ export interface StageCascadeData {
   stages: StageDetail[];
   inspection_stage: number;
   current_stage_elapsed_hours?: number;
+  route_trips_seen?: number;
   p10_eta_ts: string;
   p50_eta_ts: string;
   p90_eta_ts: string;
@@ -91,7 +92,17 @@ export interface StageCascadeData {
   risk_tier: string;
 }
 
+/** Set while the panel shows a simulation instead of the forecast. */
+export interface ActiveScenario {
+  changes: string;
+  forecastDelayHours: number;
+  forecastEtaTs: string;
+}
+
 interface CascadeTimelineDAGProps {
+  scenario?: ActiveScenario | null;
+  onExitScenario?: () => void;
+  routeErrorHours?: { new?: number; known?: number };
   cascadeData?: StageCascadeData | null;
   data?: StageCascadeData | null;
   isLoading: boolean;
@@ -111,6 +122,9 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
   inspectionHorizon,
   onHorizonChange,
   routeMap,
+  scenario,
+  onExitScenario,
+  routeErrorHours,
 }) => {
   const activeData = cascadeData || data || null;
   if (isLoading && !activeData) {
@@ -147,6 +161,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
   const riskWord = TIER_WORD[activeData.risk_tier] ?? TIER_WORD.LOW;
   const elapsedHours = activeData.current_stage_elapsed_hours ?? 0;
   const runningSeq = elapsedHours >= 0.05 ? activeData.inspection_stage + 1 : null;
+  const cardBorder = scenario ? "border-dashed border-[var(--risk-elevated)]" : "border-[var(--border-default)]";
   const latenessAllowance = shipment.sla_target_hours - shipment.total_scheduled_duration_hours;
 
   return (
@@ -163,6 +178,21 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
       )}
       {/* Pinned summary: route, breach risk gauge, ETA, horizon */}
       <div className="p-4 border-b border-[var(--border-default)] bg-[var(--surface-subtle)] shrink-0 space-y-3">
+        {scenario && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--risk-elevated-border)] bg-[var(--risk-elevated-bg)] text-xs">
+            <p className="flex-1 basis-56">
+              <strong className="text-[var(--risk-elevated)]">Scenario, not the forecast.</strong> {scenario.changes}. The forecast
+              is {formatDelayHours(scenario.forecastDelayHours).statusText}, arriving {formatFeedTime(scenario.forecastEtaTs)}.
+            </p>
+            <button
+              type="button"
+              onClick={onExitScenario}
+              className="min-h-8 px-3 rounded-md font-semibold border border-[var(--border-default)] bg-[var(--surface-base)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+            >
+              Back to forecast
+            </button>
+          </div>
+        )}
         <div>
           <h2
             className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2 flex-wrap"
@@ -188,12 +218,12 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
         </div>
 
         <div className="grid grid-cols-5 gap-2">
-          <div className="col-span-3 px-3 py-2 bg-[var(--surface-base)] border border-[var(--border-default)] rounded-lg">
+          <div className={`col-span-3 px-3 py-2 bg-[var(--surface-base)] border ${cardBorder} rounded-lg`}>
             <div
               className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-semibold"
               title="Chance of arriving later than 80% of past trips would, relative to the typical duration. The feed has no contractual SLA."
             >
-              Late-arrival risk
+              {scenario ? "Scenario late risk" : "Late-arrival risk"}
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-3xl font-bold font-mono leading-none" style={{ color: riskColor }}>
@@ -221,8 +251,8 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
             <div className="text-xs text-[var(--text-muted)] mt-1.5">Late means over {latenessAllowance.toFixed(1)}h behind typical</div>
           </div>
 
-          <div className="col-span-2 px-3 py-2 bg-[var(--surface-base)] border border-[var(--border-default)] rounded-lg">
-            <div className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-semibold">Projected arrival</div>
+          <div className={`col-span-2 px-3 py-2 bg-[var(--surface-base)] border ${cardBorder} rounded-lg`}>
+            <div className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-semibold">{scenario ? "Scenario arrival" : "Projected arrival"}</div>
             <div className="text-sm font-mono font-bold text-[var(--text-primary)]">{formatFeedTime(p50_eta_ts)}</div>
             {(() => {
               const p50Fmt = formatDelayHours(p50_total_delay_hours);
@@ -233,6 +263,16 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
             </div>
           </div>
         </div>
+
+        {activeData.route_trips_seen === 0 && (
+          <p className="text-xs text-[var(--text-secondary)]">
+            <strong className="text-[var(--risk-elevated)]">New route.</strong> The model has no past trips on it, so expect a less
+            accurate forecast
+            {routeErrorHours?.new && routeErrorHours.known
+              ? `: ${routeErrorHours.new.toFixed(1)}h average error in testing, against ${routeErrorHours.known.toFixed(1)}h on known routes.`
+              : "."}
+          </p>
+        )}
 
         {/* Horizon selector: the forecast is re-run as if only the first N stages were known */}
         <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-1.5">

@@ -793,3 +793,17 @@ def test_hubs_have_plausible_positions(client):
     assert all(6.0 < h["latitude"] < 37.5 and 68.0 < h["longitude"] < 97.5 for h in hubs.values())
     live = client.get("/api/shipments?status=IN_TRANSIT&limit=300").json()
     assert sum(s["last_hub_node"] in hubs for s in live) > 0.8 * len(live)
+
+
+def test_new_routes_and_alert_levels_are_reported(client):
+    from src.api.service import CascadeETAMLService
+    extractor = CascadeETAMLService.get_instance().feature_extractor
+    seen = set()
+    for s in client.get("/api/shipments?status=IN_TRANSIT&limit=300").json():
+        count = client.get(f"/api/shipments/{s['shipment_id']}/cascade").json()["route_trips_seen"]
+        assert count == extractor.route_trip_count(s["route_id"])
+        seen.add(count == 0)
+    assert seen == {True, False}
+    health = client.get("/api/health").json()
+    assert health["route_error_hours"]["new"] > 0 and health["route_error_hours"]["known"] > 0
+    assert [level["level"] for level in health["alert_levels"]] == [0.2, 0.3, 0.45, 0.6]

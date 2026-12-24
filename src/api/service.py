@@ -355,6 +355,7 @@ class CascadeETAMLService:
             self._load_in_memory_cache()
 
         brier_score = None
+        alert_levels, route_error_hours = [], {}
         model_horizon_mae = {}
         metrics_file = Path(settings.benchmark_metrics_path)
         if metrics_file.exists():
@@ -362,6 +363,9 @@ class CascadeETAMLService:
                 with open(metrics_file, "r") as f:
                     metrics_data = json.load(f)
                 brier_score = metrics_data.get("overall_late_risk", {}).get("brier_score")
+                alert_levels = metrics_data.get("alert_levels", [])
+                by_route = metrics_data.get("segments", {}).get("route_history", {})
+                route_error_hours = {kind: block["mae"] for kind, block in by_route.items()}
                 horizons = metrics_data.get("horizons", {})
                 for h_key, h_val in horizons.items():
                     c_mae = h_val.get("served_forecast", {}).get("mae")
@@ -382,7 +386,9 @@ class CascadeETAMLService:
             "in_transit_count": self._counts.get("in_transit_count", 0),
             "completed_count": self._counts.get("completed_count", 0),
             "brier_score": brier_score,
-            "model_horizon_mae": model_horizon_mae
+            "model_horizon_mae": model_horizon_mae,
+            "alert_levels": alert_levels,
+            "route_error_hours": route_error_hours,
         }
 
     def get_hub_locations(self) -> List[Dict[str, Any]]:
@@ -518,6 +524,7 @@ class CascadeETAMLService:
             "shipment": summary,
             "inspection_stage": inspection_stage,
             "total_stages": len(stages),
+            "route_trips_seen": self.feature_extractor.route_trip_count(shipment["route_id"]),
             "current_stage_elapsed_hours": round(forecast.elapsed_hours, 2),
             "stages": stage_details,
             "p10_eta_ts": to_iso8601(p10_ts),
