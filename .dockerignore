@@ -15,3 +15,8 @@ frontend/.next
 frontend/out
 .agents
 .gemini
+.claude
+.antigravity
+.git*
+data/raw
+tests
