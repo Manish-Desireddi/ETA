@@ -408,3 +408,34 @@ def test_target_encoding_is_out_of_fold_not_leave_one_out():
             assert seen[key] == val
         seen[key] = val
     assert len(seen) > 0
+
+
+def test_dispatch_wait_follows_observed_departures():
+    import datetime as dt
+    fe = FeatureExtractor()
+    day = dt.datetime(2018, 9, 20)
+    waits = [fe.hours_to_dispatch(day + dt.timedelta(minutes=m)) for m in range(0, 1440, 10)]
+    assert all(0.0 <= w <= 24.0 for w in waits)
+    # Most trucks leave in the small hours, so an afternoon arrival waits longer than a night one.
+    assert fe.hours_to_dispatch(day.replace(hour=15)) > 2 * fe.hours_to_dispatch(day.replace(hour=1))
+
+
+def test_scenario_effects_are_measured_on_training_trips():
+    import json
+    from src.config import settings
+    from src.models.scenario import ScenarioEffects, fit_scenario_effects
+    from src.models.train import load_journeys
+
+    fe = FeatureExtractor()
+    journeys = load_journeys(settings.database_path)
+    done = {
+        sid: stages for sid, stages in sorted(journeys.stages.items())
+        if journeys.shipments[sid]["actual_arrival_ts"] <= fe.train_cutoff_ts
+    }
+    saved = ScenarioEffects.load(settings.models_dir / "scenario_effects.json")
+    refit = fit_scenario_effects(fe, done)
+    for a, b in ((saved.load_doubling, refit.load_doubling), *((saved.carry[k], refit.carry[k]) for k in saved.carry)):
+        assert a.low <= a.hours <= a.high
+        assert a.n_stages == b.n_stages and abs(a.hours - b.hours) < 1e-3
+    report = json.loads(settings.benchmark_metrics_path.read_text(encoding="utf-8"))
+    assert report["scenario_effects"]["load_doubling"]["hours"] == saved.load_doubling.hours

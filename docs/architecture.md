@@ -8,7 +8,7 @@ flowchart TD
     subgraph DataLayer ["Data & Telemetry Layer"]
         RAW["Real-World Telemetry Ingestion\n(Delhivery Logistics Dataset & OSRM)"]
         PLAN["Scan-Level Labels\n(departure, arrival, typical duration)"]
-        POLARS["Polars Feature Store\n(Rolling 24h Queue Density, Cutoff Cliffs, Slack)"]
+        POLARS["Polars Feature Store\n(Rolling 24h Queue Density, Dispatch Timing, Slack)"]
         DUCKDB[("DuckDB Storage\n(shipments, stages, telemetry, predictions)")]
         RAW --> PLAN --> POLARS --> DUCKDB
     end
@@ -67,7 +67,8 @@ flowchart TD
   - `arrival.py`: Trip-level arrival model, conditioning on time already elapsed, and the adjustment that makes cascade stages add up to it.
   - `risk.py`: Late-arrival probability and risk tiers.
   - `train.py`: Training path shared by the benchmark and API cold start.
-  - `cascade.py`: Chained Stage-Cascade LightGBM Quantile Regressors ($M_{s \to s+1}$) with monotonic projection and dynamic downstream cutoff re-evaluation.
+  - `cascade.py`: Chained Stage-Cascade LightGBM Quantile Regressors ($M_{s \to s+1}$) with monotonic projection and dispatch timing re-evaluated at each projected arrival.
+  - `scenario.py`: What-if effects of hub load and inherited delay, measured on training trips.
   - `explainer.py`: TreeSHAP attribution generator grouping feature impacts into 4 operational buckets.
   - `evaluate.py`: Multi-horizon benchmarking suite (MAE, RMSE, Pinball Loss, Interval Coverage, Brier score, Asymmetric cost) with dynamic cascade rollout.
 

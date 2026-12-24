@@ -18,6 +18,7 @@ Authored and engineered by Manish Kumar Desireddi.
 """
 
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import argparse
@@ -304,7 +305,10 @@ def evaluate_all_models(backtest: bool = False) -> Dict[str, Any]:
     models, extractor, journeys, scores, live, meta = fit_and_score(db_path)
     save_models(models, settings.models_dir)
     explainer = StageCascadeTreeShapExplainer(models.cascade)
-    report = {"dataset_metadata": meta, **summarize(scores), "live": summarize_live(live)}
+    report = {
+        "dataset_metadata": meta, **summarize(scores), "live": summarize_live(live),
+        "scenario_effects": asdict(models.scenario),
+    }
     if backtest:
         with ProcessPoolExecutor(max_workers=len(BACKTEST_ORIGINS)) as pool:
             report["backtest"] = list(pool.map(run_backtest_origin, BACKTEST_ORIGINS))

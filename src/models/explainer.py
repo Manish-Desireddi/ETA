@@ -4,7 +4,7 @@ Decomposes LightGBM predictions into exact additive feature attributions in hour
 and groups them into four logistics operational buckets:
 1. Upstream Inherited Delay
 2. Hub Congestion Impact
-3. Schedule Cutoff Alignment
+3. Dispatch Timing
 4. Route & Resistance Dynamics
 Authored and engineered by Manish Kumar Desireddi.
 """
@@ -30,7 +30,7 @@ BUCKET_MAPPING = {
         "congestion_x_baseline_dwell"
     ],
     "cutoff_alignment": [
-        "hours_until_next_cutoff",
+        "hours_to_dispatch",
         "projected_arrival_hour_sin",
         "projected_arrival_hour_cos",
         "is_weekend_arrival",

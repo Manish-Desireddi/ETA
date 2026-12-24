@@ -6,7 +6,7 @@ Ensures thread-safe read-only DuckDB access and persisted model loading.
 Authored and engineered by Manish Kumar Desireddi.
 """
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 import datetime
@@ -15,16 +15,16 @@ import os
 import threading
 import logging
 import time
-import joblib
 import numpy as np
 
 from src.config import settings
 from src.data.schema import get_db_connection
 from src.data.features import FeatureExtractor
-from src.models.arrival import ArrivalForecast, TripArrivalModel, apply_adjustments, stage_adjustments
+from src.models.arrival import ArrivalForecast, TripArrivalModel, apply_adjustments, stage_adjustments, stage_floors
 from src.models.cascade import ChainedStageCascadeRegressor, FEATURE_COLUMNS
 from src.models.risk import late_risk
-from src.models.train import load_journeys, save_models, train_models
+from src.models.scenario import ScenarioEffects, apply_scenario
+from src.models.train import TrainedModels, load_journeys, load_models, save_models, train_models
 from src.models.explainer import StageCascadeTreeShapExplainer
 from src.models.split import create_out_of_time_split
 
@@ -124,6 +124,7 @@ class CascadeETAMLService:
         self.feature_extractor = FeatureExtractor(db_path=self.db_path)
         self.cascade_model: Optional[ChainedStageCascadeRegressor] = None
         self.arrival_model: Optional[TripArrivalModel] = None
+        self.scenario_effects: Optional[ScenarioEffects] = None
         self.explainer: Optional[StageCascadeTreeShapExplainer] = None
         self._is_initialized = False
         self._started = time.monotonic()
@@ -184,7 +185,7 @@ class CascadeETAMLService:
         )
 
     def _rollout(
-        self, shipment: Dict[str, Any], stages: List[Dict[str, Any]], inspection_stage: int, **scenario: float
+        self, shipment: Dict[str, Any], stages: List[Dict[str, Any]], inspection_stage: int
     ) -> List[Dict[str, Any]]:
         return self.cascade_model.rollout_cascade(
             feature_extractor=self.feature_extractor,
@@ -193,7 +194,6 @@ class CascadeETAMLService:
             inspection_stage=inspection_stage,
             stage_schedules={int(st["stage_sequence"]): float(st["scheduled_duration_hours"]) for st in stages},
             stages_meta=stages,
-            **scenario,
         )
 
     def _hub_name(self, node_id: str) -> str:
@@ -248,8 +248,18 @@ class CascadeETAMLService:
                 stages = self._stages_by_shipment[s_id]
                 forecast = self._forecast(r, stages, resolve_inspection_stage(r, len(stages), None))
                 delay = round(forecast.total_delays[1], 2)
-                tier = forecast.risk[1]
+                probability, tier = forecast.risk
+                running = forecast.raw_stages[0]
+                over = forecast.elapsed_hours - (
+                    float(running["scheduled_duration_hours"]) + float(running["predicted_residual_p90"])
+                )
+                live = {
+                    "sla_breach_probability": probability,
+                    "p50_eta_ts": to_iso8601(forecast.arrival_times()[1]),
+                    "stalled_hours": round(over, 2) if over > 0.0 else None,
+                }
             else:
+                live = {}
                 delay = round(float(r["total_delay_hours"]), 2)
                 # Arrived: the outcome is known, so there is no intermediate tier.
                 tier = "CRITICAL" if r["sla_breached"] else "NO RISK"
@@ -273,7 +283,8 @@ class CascadeETAMLService:
                 "sla_breached": bool(r["sla_breached"]) if arrived else None,
                 "risk_tier": tier,
                 "current_stage_sequence": current_stage_seq,
-                "total_stages": max_stage
+                "total_stages": max_stage,
+                **live,
             }
             self._shipments_by_id[s_id] = {**dict(r), **item}
             # Display fields in `item` are rounded / stringified; keep the raw values the feature
@@ -300,15 +311,9 @@ class CascadeETAMLService:
             return
 
         models_dir = Path(settings.models_dir)
-        cascade_path = models_dir / "cascade_model.joblib"
-        arrival_path = models_dir / "arrival_model.joblib"
-
-        if cascade_path.exists() and arrival_path.exists():
-            self.cascade_model = joblib.load(cascade_path)
-            self.arrival_model = joblib.load(arrival_path)
-            self.explainer = StageCascadeTreeShapExplainer(self.cascade_model)
-            self._load_in_memory_cache()
-            self._is_initialized = True
+        models = load_models(models_dir)
+        if models is not None:
+            self._use_models(models)
             logger.info("models loaded from %s in %.1fs", models_dir, time.monotonic() - self._started)
             return
 
@@ -316,13 +321,16 @@ class CascadeETAMLService:
         matrix = self.feature_extractor.build_dataset_matrix()
         train_df, _, _ = create_out_of_time_split(matrix, self.feature_extractor.train_cutoff_ts)
         models = train_models(train_df, self.feature_extractor, load_journeys(self.db_path))
-        self.arrival_model, self.cascade_model = models.arrival, models.cascade
         save_models(models, models_dir)
-        self.explainer = StageCascadeTreeShapExplainer(self.cascade_model)
+        self._use_models(models)
+        logger.info("models trained and saved in %.1fs", time.monotonic() - self._started)
 
+    def _use_models(self, models: TrainedModels) -> None:
+        self.arrival_model, self.cascade_model = models.arrival, models.cascade
+        self.scenario_effects = models.scenario
+        self.explainer = StageCascadeTreeShapExplainer(self.cascade_model)
         self._load_in_memory_cache()
         self._is_initialized = True
-        logger.info("models trained and saved in %.1fs", time.monotonic() - self._started)
 
     def _can_forecast(self) -> bool:
         """Runs one real forecast; a process that answers but cannot predict is not healthy."""
@@ -567,24 +575,11 @@ class CascadeETAMLService:
         if not baseline_cascade:
             return None
 
-        if all(st["stage_type"] != "DWELL" for st in stages[inspection_stage:]):
-            # Nothing left for the offset to act on; passing it through would only widen the range.
-            dwell_offset_hrs = 0.0
-
         base = self._forecast(shipment, stages, inspection_stage)
-        sim_raw = self._rollout(
-            shipment, stages, inspection_stage,
+        sim_rollout = apply_scenario(
+            base.stages, self.scenario_effects, base.elapsed_hours,
             congestion_mult=congestion_mult, dwell_offset_hrs=dwell_offset_hrs, speed_mult=speed_mult,
         )
-        # A leg already under way has only its unfinished part left to speed up or slow down.
-        if sim_raw[0]["stage_type"] == "TRANSIT" and base.elapsed_hours > 0.0:
-            left = max(0.0, 1.0 - base.elapsed_hours / float(base.stages[0]["actual_duration_hours"]))
-            neutral = float(base.raw_stages[0]["predicted_residual_p50"])
-            moved = (1.0 - left) * (float(sim_raw[0]["predicted_residual_p50"]) - neutral)
-            sim_raw = apply_adjustments(sim_raw, [-moved] + [0.0] * (len(sim_raw) - 1), 0.0)
-        # The scenario acts through the cascade, on top of the same per-stage adjustment as the
-        # baseline, so neutral sliders reproduce the served forecast exactly.
-        sim_rollout = apply_adjustments(sim_raw, base.adjustments, base.elapsed_hours)
         change = float(sim_rollout[-1]["accumulated_delay_hours"]) - float(base.stages[-1]["accumulated_delay_hours"])
 
         # Risk uses the baseline error distribution moved by the median change. Widening it under
@@ -592,9 +587,13 @@ class CascadeETAMLService:
         shifted = base.arrival.shifted(change)
         sim_breach_prob, sim_risk_tier = late_risk(shifted.probability_above(base.allowance - base.known_delay))
         band = lambda rows: sum(r["predicted_residual_p90"] - r["predicted_residual_p10"] for r in rows)  # noqa: E731
-        stretch = max(1.0, band(sim_rollout) / max(0.05, band(base.stages)))
+        stretch = band(sim_rollout) / band(base.stages) if band(base.stages) > 0.05 else 1.0
         sim_p50_total_delay = base.known_delay + shifted.median
-        sim_p10_total_delay = sim_p50_total_delay - stretch * (shifted.median - shifted.p10)
+        # The truck still cannot arrive before every remaining stage has run at its minimum.
+        earliest = base.known_delay + sum(stage_floors(base.stages, base.elapsed_hours))
+        sim_p10_total_delay = max(
+            min(earliest, sim_p50_total_delay), sim_p50_total_delay - stretch * (shifted.median - shifted.p10)
+        )
         sim_p90_total_delay = sim_p50_total_delay + stretch * (shifted.p90 - shifted.median)
         sim_final_end = to_datetime(sim_rollout[-1]["projected_end_ts"])
         sim_p10_ts = sim_final_end + datetime.timedelta(hours=sim_p10_total_delay - sim_p50_total_delay)
@@ -640,7 +639,8 @@ class CascadeETAMLService:
             "simulated_p50_eta_ts": to_iso8601(sim_final_end),
             "simulated_p90_eta_ts": to_iso8601(sim_p90_ts),
             "simulated_stages": sim_stages,
-            "simulated_shap_explanation": simulated_shap
+            "simulated_shap_explanation": simulated_shap,
+            "effects": asdict(self.scenario_effects),
         }
 
     def _explain_predicted_stage(

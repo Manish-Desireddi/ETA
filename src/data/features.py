@@ -1,6 +1,6 @@
 """
 Four-Tier Cross-Stage Feature Engineering for CascadeETA Chained Stage-Cascade Predictor.
-Calculates upstream propagation memory, stage-transition cutoff non-linearities,
+Calculates upstream propagation memory, dispatch timing,
 endogenous node queueing dynamics, and route context with zero temporal leakage.
 Authored and engineered by Manish Kumar Desireddi.
 """
@@ -22,6 +22,8 @@ from src.config import settings
 # dominating a sparse corridor.
 STAGE_HISTORY_CLIP_HOURS = 12.0
 STAGE_HISTORY_SHRINKAGE = 5.0
+# Chosen from 0.10, 0.25 and 0.50 on chronological splits inside the training window.
+DISPATCH_SHARE = 0.25
 
 
 class FeatureExtractor:
@@ -206,6 +208,7 @@ class FeatureExtractor:
         self._history_ts: Dict[str, List[datetime.datetime]] = {}
         self._history_cumsum: Dict[str, List[float]] = {}
         known = {"T": [0.0, 0], "D": [0.0, 0]}
+        dispatch_clock = []
         for key, ts, residual in rows:
             value = max(-clip, min(clip, float(residual)))
             self._history_ts.setdefault(key, []).append(ts)
@@ -214,6 +217,9 @@ class FeatureExtractor:
             if ts <= self.train_cutoff_ts:
                 known[key[0]][0] += value
                 known[key[0]][1] += 1
+                if key[0] == "D":  # a dwell is observed when the truck departs
+                    dispatch_clock.append(ts.hour + ts.minute / 60.0)
+        self._dispatch_clock: List[float] = sorted(dispatch_clock)
         self._history_prior = {kind: total / max(1, n) for kind, (total, n) in known.items()}
 
     def stage_history_residual(
@@ -291,27 +297,15 @@ class FeatureExtractor:
             return self.node_density_lookup[node_id][idx]
         return self.node_density_lookup[node_id][0]
 
-    @staticmethod
-    def calculate_cutoff_hours(projected_ts: datetime.datetime) -> float:
+    def hours_to_dispatch(self, projected_ts: datetime.datetime) -> float:
         """
-        Hours until next major dispatch cutoff window (14:00 or 21:00 daily).
-        Also captures Friday evening weekend shutdown cliff (Friday 20:00 -> Monday 08:00).
+        Hours until DISPATCH_SHARE of a day's hub departures have left, counting from this time of
+        day. Short at night when most trucks leave, long through the afternoon.
         """
-        hour = projected_ts.hour + projected_ts.minute / 60.0
-        weekday = projected_ts.weekday()
-
-        if weekday == 4 and hour >= 20.0:
-            return (24.0 - hour) + 48.0 + 8.0
-        elif weekday in (5, 6):
-            hours_to_mon = (6 - weekday) * 24.0 + (24.0 - hour) + 8.0
-            return hours_to_mon
-
-        if hour < 14.0:
-            return 14.0 - hour
-        elif hour < 21.0:
-            return 21.0 - hour
-        else:
-            return (24.0 - hour) + 14.0
+        clock = projected_ts.hour + projected_ts.minute / 60.0
+        n = len(self._dispatch_clock)
+        days, idx = divmod(bisect.bisect_left(self._dispatch_clock, clock) + int(DISPATCH_SHARE * n), n)
+        return self._dispatch_clock[idx] + 24.0 * days - clock
 
     def extract_features_for_stage(
         self,
@@ -359,12 +353,12 @@ class FeatureExtractor:
         remaining_hours = (sched_arr - projected_start_ts).total_seconds() / 3600.0
         remaining_slack_ratio = max(-2.0, min(2.0, remaining_hours / max(1.0, total_sched)))
 
-        # Tier 2: Stage-Transition & Window-Miss Non-Linearities
+        # Tier 2: Dispatch Timing
         arr_hour = projected_start_ts.hour + projected_start_ts.minute / 60.0
         hour_sin = math.sin(2.0 * math.pi * arr_hour / 24.0)
         hour_cos = math.cos(2.0 * math.pi * arr_hour / 24.0)
         is_weekend = 1.0 if projected_start_ts.weekday() >= 5 else 0.0
-        hours_to_cutoff = self.calculate_cutoff_hours(projected_start_ts)
+        hours_to_dispatch = self.hours_to_dispatch(projected_start_ts)
 
         # Tier 3: Congestion & Processing Queueing Dynamics
         if completed_stages:
@@ -418,7 +412,7 @@ class FeatureExtractor:
             "projected_arrival_hour_sin": hour_sin,
             "projected_arrival_hour_cos": hour_cos,
             "is_weekend_arrival": is_weekend,
-            "hours_until_next_cutoff": hours_to_cutoff,
+            "hours_to_dispatch": hours_to_dispatch,
             # Tier 3
             "node_arrival_density_24h": node_density,
             "queue_utilization_ratio": queue_util,

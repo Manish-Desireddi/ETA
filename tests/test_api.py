@@ -755,3 +755,32 @@ def test_dwell_offset_without_a_hub_stop_left_changes_nothing(client):
             assert abs(_hours_between(sim[f"simulated_{q}_eta_ts"], body[f"{q}_eta_ts"])) < 0.01
         checked += 1
     assert checked > 0
+
+
+def test_cohort_flags_only_live_trips(client):
+    rows = client.get("/api/shipments?limit=1000").json()
+    live = [s for s in rows if s["status"] == "IN_TRANSIT"]
+    for s in rows:
+        assert (s["p50_eta_ts"] is not None) == (s["status"] == "IN_TRANSIT")
+        assert s["status"] == "IN_TRANSIT" or s["stalled_hours"] is None
+    for s in live[:20]:
+        body = client.get(f"/api/shipments/{s['shipment_id']}/cascade").json()
+        assert s["p50_eta_ts"] == body["p50_eta_ts"]
+        assert s["sla_breach_probability"] == body["sla_breach_probability"]
+
+
+def test_speed_scales_driving_time_exactly(client):
+    checked = 0
+    for s in client.get("/api/shipments?status=IN_TRANSIT&limit=40").json():
+        url = f"/api/shipments/{s['shipment_id']}"
+        body = client.get(f"{url}/cascade").json()
+        first = body["stages"][body["inspection_stage"]]
+        if first["stage_type"] != "TRANSIT":
+            continue
+        sim = client.post(f"{url}/simulate", json={"transit_speed_multiplier": 0.5}).json()
+        slowed = sim["simulated_stages"][body["inspection_stage"]]
+        left = first["actual_duration_hours"] - body["current_stage_elapsed_hours"]
+        # Half speed doubles what is left of the leg and nothing already driven.
+        assert abs(slowed["actual_duration_hours"] - first["actual_duration_hours"] - left) < 0.03
+        checked += 1
+    assert checked > 0

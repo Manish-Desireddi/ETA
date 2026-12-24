@@ -8,7 +8,7 @@
 In multi-leg road freight networks, shipment delays rarely behave as isolated independent random variables. Instead, delays propagate sequentially across a Directed Acyclic Graph (DAG) of alternating transit corridors and processing hubs. When an upstream transport leg suffers a delay, the impact on subsequent legs can either be:
 1. **Absorbed** via scheduled dwell buffer and slack capacity ($\alpha_k < 1.0$),
 2. **Propagated linearly** due to rigid transit schedules ($\alpha_k \approx 1.0$), or
-3. **Compound exponentially** if the shipment misses a dispatch window or shift cutoff, or queues at a congested hub ($\alpha_k \gg 1.0$).
+3. **Compound exponentially** if the shipment misses a departure, or queues at a congested hub ($\alpha_k \gg 1.0$).
 
 The **CascadeETA System** combines a trip-level arrival model for the headline ETA with a **Chained Stage-Cascade LightGBM Quantile and Explainability Engine** that predicts stage duration residuals $\Delta d^{(k)}$, tracks dynamic propagation multipliers $\alpha_k$, quantifies prediction intervals $[P_{10}, P_{50}, P_{90}]$, computes calibrated SLA breach probabilities, and explains variance via TreeSHAP feature attributions.
 
@@ -40,7 +40,7 @@ $$\alpha_k = (1 + \gamma_k) + \frac{\epsilon^{(k)}}{\delta^{(k-1)}}$$
 
 - $\alpha_k < 1.0$: Upstream delay is attenuated ($\Delta d^{(k)} < 0$, e.g., dwell buffer slack absorbs the delay).
 - $\alpha_k = 1.0$: Upstream delay transferred without downstream distortion ($\Delta d^{(k)} = 0$).
-- $\alpha_k > 1.0$: Upstream delay compounds ($\Delta d^{(k)} > 0$, e.g., missed dispatch cutoff, hub congestion, or weekend shutdown).
+- $\alpha_k > 1.0$: Upstream delay compounds ($\Delta d^{(k)} > 0$, e.g., missed departure or hub congestion).
 
 ### 2.3 Residual Modeling Target
 Under no circumstances does the system predict raw epoch timestamps directly. All regressors predict the stage duration residual:
@@ -75,7 +75,7 @@ The served stage forecast adds the trip-level adjustment described in Contract 1
 These individual feature SHAP values are grouped into 4 high-level operational buckets:
 1. **Upstream Inherited Delay**: $\phi_{\text{accumulated\_delay}} + \phi_{\text{delay\_velocity}} + \phi_{\text{upstream\_dwell\_zscore}}$
 2. **Hub Congestion Impact**: $\phi_{\text{node\_arrival\_density\_24h}} + \phi_{\text{congestion\_x\_dwell}} + \phi_{\text{queue\_utilization}}$
-3. **Dispatch Cutoff Timing**: $\phi_{\text{hours\_until\_next\_cutoff}} + \phi_{\text{is\_weekend\_arrival}} + \phi_{\text{arrival\_hour\_cyclical}}$
+3. **Dispatch Timing**: $\phi_{\text{hours\_to\_dispatch}} + \phi_{\text{is\_weekend\_arrival}} + \phi_{\text{arrival\_hour\_cyclical}}$
 4. **Route & Environmental Resistance**: $\phi_{\text{route\_hist\_delay}} + \phi_{\text{route\_duration\_cv}} + \phi_{\text{carrier\_reliability}}$
 
 ---

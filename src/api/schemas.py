@@ -25,6 +25,11 @@ class ShipmentSummary(BaseModel):
     risk_tier: str # 'NO RISK', 'LOW', 'ELEVATED', 'CRITICAL'
     current_stage_sequence: int
     total_stages: int = Field(default=5, description="Total stage count for this multi-leg journey")
+    sla_breach_probability: Optional[float] = Field(None, description="Cohort list only; null once arrived")
+    p50_eta_ts: Optional[str] = Field(None, description="Cohort list only; null once arrived")
+    stalled_hours: Optional[float] = Field(
+        None, description="Hours the running stage is past its P90 duration; null when it is within range"
+    )
 
 
 class StageDetail(BaseModel):
@@ -107,6 +112,21 @@ class CounterfactualSimulationResponse(BaseModel):
     simulated_stages: List[StageDetail]
     simulated_risk_tier: Optional[str] = "LOW"
     simulated_shap_explanation: Optional["ShapAttributionBreakdown"] = None
+    effects: "ScenarioEffectsSummary"
+
+
+class MeasuredEffect(BaseModel):
+    hours: float
+    low: float = Field(..., description="Lower end of the 95% range")
+    high: float = Field(..., description="Upper end of the 95% range")
+    n_stages: int
+
+
+class ScenarioEffectsSummary(BaseModel):
+    load_doubling: MeasuredEffect = Field(..., description="Extra dwell hours when a hub's 24 h load doubles")
+    carry: Dict[str, MeasuredEffect] = Field(
+        ..., description="Hours a later stage changes per hour of inherited delay, by stage type"
+    )
 
 
 class ShapFeatureContribution(BaseModel):

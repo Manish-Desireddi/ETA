@@ -34,7 +34,7 @@ $$\alpha_k = (1 + \gamma_k) + \frac{\epsilon^{(k)}}{\delta^{(k-1)}}$$
 
 - $\alpha_k < 1.0$: **Delay Absorption** (dwell buffer slack absorbs upstream delay, $\Delta d^{(k)} < 0$).
 - $\alpha_k = 1.0$: **Linear Transmission** (delay transfers without structural distortion, $\Delta d^{(k)} = 0$).
-- $\alpha_k > 1.0$: **Compounding Rollover** (delay triggers a missed dispatch cutoff, gate slot, or weekend rollover, $\Delta d^{(k)} > 0$).
+- $\alpha_k > 1.0$: **Compounding Rollover** (delay triggers a missed departure or gate slot, $\Delta d^{(k)} > 0$).
 
 ### 1.3 Labels From Observed Scans
 
@@ -58,9 +58,9 @@ Every row of a leg in the feed carries a cutoff scan and the remaining transit t
 | | `upstream_dwell_zscore` | Standardized deviation in upstream dwell | $\frac{d_{\text{act}} - \mu_{\text{dwell}}}{\sigma_{\text{dwell}}}$ |
 | | `prev_alpha_k` | Prior stage delay amplification ratio | $\delta^{(s-1)} / \delta^{(s-2)}$ |
 | | `stage_sequence` | Discrete target journey sequence index | $k \in [1, K]$ |
-| **Tier 2: Cutoff Cliffs & Temporal Alignment** | `projected_arrival_hour_sin/cos` | Cyclical diurnal time representation (2 features) | $\sin(2\pi h / 24), \cos(2\pi h / 24)$ |
+| **Tier 2: Dispatch Timing** | `projected_arrival_hour_sin/cos` | Cyclical diurnal time representation (2 features) | $\sin(2\pi h / 24), \cos(2\pi h / 24)$ |
 | | `is_weekend_arrival` | Indicator for Saturday/Sunday arrival | $\mathbb{I}(\text{weekday} \ge 5)$ |
-| | `hours_until_next_cutoff` | Hours until nearest shift or Friday cliff | Distance to 14:00, 21:00 or Fri 20:00 |
+| | `hours_to_dispatch` | Wait for the next wave of departures | Hours until a quarter of a day's hub departures have left, learned from training departures |
 | | `is_dwell_stage` | Binary indicator for node dwell vs transit edge | $\mathbb{I}(\text{type} = \text{DWELL})$ |
 | **Tier 3: Queue Dynamics & Network Congestion** | `node_arrival_density_24h` | Rolling active shipments at downstream hub | Endogenous telemetry join |
 | | `queue_utilization_ratio` | Facility capacity saturation proxy | $\min(0.95, \text{arrivals} / P_{95})$, per hub |
@@ -89,26 +89,26 @@ The served forecast is one trip-level LightGBM for the headline ETA, interval an
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | After stage 1 | 1.04 | 1.27 | 0.94 | **0.91** | 0.78 to 1.04 | 0.47 |
 | After stage 2 | 0.96 | 1.20 | 0.91 | **0.86** | 0.74 to 0.99 | 0.47 |
-| After stage 3 | 0.93 | 1.18 | 0.88 | **0.82** | 0.70 to 0.96 | 0.42 |
-| After stage 4 | 0.83 | 1.10 | 0.80 | **0.77** | 0.65 to 0.91 | 0.36 |
+| After stage 3 | 0.93 | 1.18 | 0.87 | **0.83** | 0.71 to 0.96 | 0.43 |
+| After stage 4 | 0.83 | 1.10 | 0.79 | **0.77** | 0.65 to 0.91 | 0.36 |
 
 | Forecast made | 80% interval coverage | Interval width (h) | Late-risk AUC | Brier | Brier of base rate |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| After stage 1 | 84% | 2.8 | 0.84 | 0.083 | 0.122 |
-| After stage 2 | 84% | 2.7 | 0.85 | 0.081 | 0.122 |
-| After stage 3 | 82% | 2.5 | 0.87 | 0.076 | 0.122 |
-| After stage 4 | 83% | 2.4 | 0.88 | 0.074 | 0.122 |
+| After stage 1 | 83% | 2.8 | 0.85 | 0.083 | 0.122 |
+| After stage 2 | 83% | 2.7 | 0.86 | 0.081 | 0.122 |
+| After stage 3 | 82% | 2.6 | 0.87 | 0.075 | 0.122 |
+| After stage 4 | 81% | 2.4 | 0.88 | 0.074 | 0.122 |
 
 - **Against the plan:** the served forecast cuts MAE by 12% after stage 1 and 7% after stage 4. Most of the accuracy comes from planning each leg on its own history.
-- **Against the cascade alone:** lower error at every stage. The gap is statistically clear after stages 2 and 3 only. Fitting the stages to the trip total also lowers the error of the individual stages slightly.
+- **Against the cascade alone:** lower error at every stage. The gap is statistically clear after stage 2 only. Fitting the stages to the trip total also lowers the error of the individual stages slightly.
 - **Late risk:** AUC 0.86 overall and 0.81 when trips already past the threshold are excluded.
 
 | Forecast made | Served minus cascade, MAE (h) | 95% CI | Error per stage: cascade | Error per stage: served |
 | :--- | ---: | ---: | ---: | ---: |
-| After stage 1 | -0.031 | -0.09 to 0.02 | 0.337 | 0.334 |
-| After stage 2 | -0.048 | -0.10 to -0.01 | 0.363 | 0.359 |
-| After stage 3 | -0.052 | -0.10 to -0.01 | 0.423 | 0.410 |
-| After stage 4 | -0.027 | -0.06 to 0.01 | 0.525 | 0.512 |
+| After stage 1 | -0.028 | -0.09 to 0.02 | 0.334 | 0.332 |
+| After stage 2 | -0.046 | -0.10 to -0.00 | 0.360 | 0.357 |
+| After stage 3 | -0.042 | -0.09 to 0.00 | 0.420 | 0.410 |
+| After stage 4 | -0.014 | -0.05 to 0.02 | 0.519 | 0.514 |
 
 ### Forecasts for trucks on the road
 
@@ -116,8 +116,8 @@ A forecast made at the last scan goes stale while the next stage runs. The serve
 
 | Hourly snapshots while a stage runs | Forecasts | MAE ignoring the wait | MAE served | Median error | 80% interval coverage | ETAs already past if the wait is ignored |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| All | 2,508 | 1.50 | **1.23** | 0.72 | 82% | 8% |
-| Stage already over its typical time | 540 | 3.15 | **1.75** | 0.85 | 79% | 34% |
+| All | 2,508 | 1.49 | **1.22** | 0.72 | 82% | 8% |
+| Stage already over its typical time | 540 | 3.12 | **1.75** | 0.85 | 79% | 33% |
 
 The interval gets extra width here, measured on held-out training trips: ruling errors out assumes later stages run to plan, but trips often win time back.
 
@@ -127,19 +127,19 @@ Each row rebuilds the plan, thresholds, priors and models using only trips that 
 
 | Trained on trips arrived by | Train / test trips | Served MAE (h), stages 1 to 4 | Cascade alone (h) | Plan (h) | Coverage | Live MAE / coverage |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2018-09-22 03:58 | 1,050 / 354 | 1.34 / 1.29 / 1.17 / 1.06 | 1.35 / 1.34 / 1.18 / 1.08 | 1.47 / 1.39 / 1.25 / 1.11 | 78% / 80% / 81% / 85% | 1.81 / 83% |
-| 2018-09-25 22:05 | 1,487 / 353 | 1.05 / 0.96 / 0.91 / 0.91 | 1.14 / 1.09 / 1.01 / 1.01 | 1.23 / 1.15 / 1.06 / 1.02 | 80% / 82% / 82% / 81% | 1.22 / 82% |
-| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.91 / 0.86 / 0.82 / 0.77 | 0.94 / 0.91 / 0.88 / 0.80 | 1.04 / 0.96 / 0.93 / 0.83 | 84% / 84% / 82% / 83% | 1.23 / 82% |
+| 2018-09-22 03:58 | 1,050 / 354 | 1.34 / 1.27 / 1.16 / 1.04 | 1.33 / 1.30 / 1.15 / 1.05 | 1.47 / 1.39 / 1.25 / 1.11 | 78% / 81% / 82% / 85% | 1.81 / 84% |
+| 2018-09-25 22:05 | 1,487 / 353 | 1.06 / 0.97 / 0.92 / 0.91 | 1.11 / 1.06 / 0.98 / 0.99 | 1.23 / 1.15 / 1.06 / 1.02 | 82% / 83% / 81% / 81% | 1.24 / 83% |
+| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.91 / 0.86 / 0.83 / 0.77 | 0.94 / 0.91 / 0.87 / 0.79 | 1.04 / 0.96 / 0.93 / 0.83 | 83% / 83% / 82% / 81% | 1.22 / 82% |
 
 ### Late-risk calibration
 
 | Predicted late risk | Forecasts | Mean predicted | Observed late |
 | :--- | ---: | ---: | ---: |
-| 0% to 10% | 1,091 | 5% | 3% |
-| 10% to 30% | 498 | 18% | 14% |
-| 30% to 60% | 169 | 43% | 36% |
-| 60% to 80% | 46 | 68% | 61% |
-| 80% to 100% | 76 | 95% | 97% |
+| 0% to 10% | 1,098 | 5% | 3% |
+| 10% to 30% | 490 | 17% | 14% |
+| 30% to 60% | 167 | 42% | 37% |
+| 60% to 80% | 47 | 70% | 57% |
+| 80% to 100% | 78 | 94% | 97% |
 
 ### Stage-to-stage delay autocorrelation (training trips)
 
@@ -152,17 +152,30 @@ Each row rebuilds the plan, thresholds, priors and models using only trips that 
 | 5 to 6 | 0.77 |
 | 6 to 7 | 0.80 |
 
+### Simulator effects
+
+Speed and extra dwell are arithmetic: half the speed doubles the driving time left. The other two effects are measured on completed training trips by comparing visits to the same hub, or runs of the same leg, at the same hour of day.
+
+| Effect | Estimate | 95% range | Stages |
+| :--- | ---: | ---: | ---: |
+| Hub stop when the 24 h load doubles | +2.1 min | -0.3 to +4.5 | 4,906 |
+| Hub stop per hour of inherited delay | -0.6 min | -2.4 to +1.3 | 4,906 |
+| Leg per hour of inherited delay | -1.9 min | -5.4 to +1.7 | 4,763 |
+
+All three ranges include zero. In this feed a busy day at a hub barely lengthens a stop, and a delay is carried to the end of the trip almost unchanged. The simulator uses these estimates and shows the hub-load range with each result. They describe past trips and are not results of controlled tests.
+
 ### Method
 
 - **Split:** training trips had arrived by the cutoff and test trips departed after it. The 40 trips on the road at the cutoff are in neither set.
 - **Leg and hub history:** past overruns are read as of the forecast time, so an outcome is invisible until it has happened.
 - **Route and vehicle priors:** out-of-fold for training trips.
+- **Dispatch timing:** hubs send out most trucks between 01:00 and 05:00 and run through the weekend, so the wait for the next departures is learned from training departures, not from fixed cutoff hours.
 - **Hub load:** counts every truck in the feed, not only the modelled trips.
 - **Rollout-aware training:** later stages are trained on predicted upstream state, which is what they see at inference.
 - **Intervals and late risk:** both are read from the out-of-fold errors of the trip model, scaled by its predicted P10 to P90 width. While a stage is running the interval also gets a margin fitted on hourly looks at held-out training trips.
 - **Tuning:** sharing one trip model across stages, the interval scaling, the handling of elapsed time, the margin on live intervals and dropping the separate late-risk classifier were all chosen on a chronological split inside the training window. So were the weights of the cascade's central estimate. The definition of "typical duration" was revised after seeing headline test results, so treat small differences between versions with care.
 
-**Known limits:** the feed covers 24 days, so there is no seasonality. Simulator effects are heuristic, not learned from interventions.
+**Known limits:** the feed covers 24 days, so there is no seasonality. Simulator effects are averages over past trips, not results of controlled tests.
 
 ---
 
