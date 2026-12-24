@@ -54,11 +54,11 @@ For every inspection stage $`s \in \{1, \dots, K-1\}`$, CascadeETA delivers a un
 
 | 1. Quantile uncertainty intervals | 2. Calibrated SLA breach risk | 3. TreeSHAP attribution |
 | :--- | :--- | :--- |
-| P10 ≤ P50 ≤ P90, row-wise monotonic projection | P(breach) in [0, 1], Platt-calibrated blend | Sum of φ equals shock minus expected shock |
+| P10 ≤ P50 ≤ P90, row-wise monotonic projection | P(breach) in [0, 1], from out-of-fold errors | Sum of φ equals shock minus expected shock |
 | Non-crossing confidence cones | Risk tier: No risk / Low / Elevated / Critical | Four actionable root-cause buckets |
 
-1. **Quantile Uncertainty Cones** ($`P_{10} \le P_{50} \le P_{90}`$): Quantile gradient boosted regressors optimizing pinball loss $`\mathcal{L}_{\alpha}(y, \hat{y}) = \max(\alpha(y - \hat{y}), (\alpha - 1)(y - \hat{y}))`$ with monotonic isotonic sorting preventing quantile crossing.
-2. **Calibrated SLA Breach Probability:** Destination delivery breach probability calibrated via Platt (sigmoid) calibrated ensemble, with dynamic allowances conditioned on shipment-specific SLA targets.
+1. **Quantile Uncertainty Cones** ($`P_{10} \le P_{50} \le P_{90}`$): The arrival interval comes from a trip-level model and accounts for time already spent in the running stage. Stage cones come from quantile gradient boosted regressors optimizing pinball loss $`\mathcal{L}_{\alpha}(y, \hat{y}) = \max(\alpha(y - \hat{y}), (\alpha - 1)(y - \hat{y}))`$ with monotonic isotonic sorting preventing quantile crossing.
+2. **Calibrated SLA Breach Probability:** Share of the trip model's historical errors, still possible given the elapsed time, that would end past the shipment's lateness allowance.
 3. **Four-Bucket TreeSHAP Feature Attribution:**
    - **Upstream Inherited Delay** ($`\phi_{\text{upstream}}`$): Accumulated delay $`\delta^{(s)}`$, delay velocity, schedule slack ratio.
    - **Hub Queue Congestion** ($`\phi_{\text{congestion}}`$): Rolling 24h arrival density, queue utilization $`\rho`$, Little's law proxy.
@@ -84,12 +84,13 @@ flowchart TD
         Splitter["Split at One Instant: Arrived Before / Departed After"]
         FeatureEng["Four-Tier Dynamic Feature Extractor"]
         StageCascade["Chained Stage-Cascade LightGBM (P10, P50, P90)"]
-        PlattCalib["Platt-Calibrated SLA Breach Classifier"]
+        TripModel["Trip Arrival LightGBM (Headline ETA, Interval, Late Risk)"]
         TreeSHAP["TreeSHAP Attribution Explainer"]
         Artifacts[("data/models/*.joblib Persistence")]
 
         DB --> Splitter --> FeatureEng --> StageCascade --> Artifacts
-        FeatureEng --> PlattCalib --> Artifacts
+        FeatureEng --> TripModel --> Artifacts
+        TripModel -->|"stage totals fitted to trip ETA"| StageCascade
         StageCascade --> TreeSHAP --> Artifacts
     end
 
@@ -128,50 +129,63 @@ flowchart TD
 
 Scored on 470 trips that departed after the training cutoff, against the observed final arrival scan. Errors are ETA errors in hours.
 
-| Forecast made | Typical plan | Stage-mean heuristic | Direct LightGBM | Chained cascade | Cascade 95% CI | Median error |
+The served forecast is one trip-level LightGBM for the headline ETA, interval and late risk. The cascade supplies the split across stages, adjusted so the stages add up to that ETA.
+
+| Forecast made | Typical plan | Stage-mean heuristic | Cascade alone | Served forecast | Served 95% CI | Median error |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| After stage 1 | 1.04 | 1.27 | 0.89 | **0.94** | 0.81 to 1.08 | 0.47 |
-| After stage 2 | 0.96 | 1.20 | 0.86 | **0.91** | 0.78 to 1.05 | 0.49 |
-| After stage 3 | 0.93 | 1.18 | 0.83 | **0.88** | 0.74 to 1.02 | 0.44 |
-| After stage 4 | 0.83 | 1.10 | 0.76 | **0.80** | 0.67 to 0.94 | 0.35 |
+| After stage 1 | 1.04 | 1.27 | 0.94 | **0.91** | 0.78 to 1.04 | 0.47 |
+| After stage 2 | 0.96 | 1.20 | 0.91 | **0.86** | 0.74 to 0.99 | 0.47 |
+| After stage 3 | 0.93 | 1.18 | 0.88 | **0.82** | 0.70 to 0.96 | 0.42 |
+| After stage 4 | 0.83 | 1.10 | 0.80 | **0.77** | 0.65 to 0.91 | 0.36 |
 
 | Forecast made | 80% interval coverage | Interval width (h) | Late-risk AUC | Brier | Brier of base rate |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| After stage 1 | 83% | 2.9 | 0.83 | 0.083 | 0.122 |
-| After stage 2 | 82% | 2.7 | 0.84 | 0.081 | 0.122 |
-| After stage 3 | 80% | 2.5 | 0.86 | 0.077 | 0.122 |
-| After stage 4 | 80% | 2.4 | 0.87 | 0.077 | 0.122 |
+| After stage 1 | 84% | 2.8 | 0.84 | 0.083 | 0.122 |
+| After stage 2 | 84% | 2.7 | 0.85 | 0.081 | 0.122 |
+| After stage 3 | 82% | 2.5 | 0.87 | 0.076 | 0.122 |
+| After stage 4 | 83% | 2.4 | 0.88 | 0.074 | 0.122 |
 
-- **Against the plan:** the cascade cuts MAE by 10% after stage 1 and 4% after stage 4. Most of the accuracy comes from planning each leg on its own history.
-- **Against a direct model:** a single LightGBM given the same information is slightly more accurate, by 0.03 to 0.05 h (2 to 3 minutes). The gap is statistically clear after stages 1 to 3. Chaining is therefore not an accuracy gain here. It is used because it yields the per-stage forecast that the timeline, attribution and simulator need.
-- **Late risk:** AUC 0.85 overall and 0.80 when trips already past the threshold are excluded.
+- **Against the plan:** the served forecast cuts MAE by 12% after stage 1 and 7% after stage 4. Most of the accuracy comes from planning each leg on its own history.
+- **Against the cascade alone:** lower error at every stage. The gap is statistically clear after stages 2 and 3 only. Fitting the stages to the trip total also lowers the error of the individual stages slightly.
+- **Late risk:** AUC 0.86 overall and 0.81 when trips already past the threshold are excluded.
 
-| Forecast made | Cascade minus direct, MAE (h) | 95% CI |
-| :--- | ---: | ---: |
-| After stage 1 | +0.052 | 0.00 to 0.12 |
-| After stage 2 | +0.051 | 0.01 to 0.10 |
-| After stage 3 | +0.047 | 0.01 to 0.08 |
-| After stage 4 | +0.033 | -0.01 to 0.08 |
+| Forecast made | Served minus cascade, MAE (h) | 95% CI | Error per stage: cascade | Error per stage: served |
+| :--- | ---: | ---: | ---: | ---: |
+| After stage 1 | -0.031 | -0.09 to 0.02 | 0.337 | 0.334 |
+| After stage 2 | -0.048 | -0.10 to -0.01 | 0.363 | 0.359 |
+| After stage 3 | -0.052 | -0.10 to -0.01 | 0.423 | 0.410 |
+| After stage 4 | -0.027 | -0.06 to 0.01 | 0.525 | 0.512 |
+
+### Forecasts for trucks on the road
+
+A forecast made at the last scan goes stale while the next stage runs. The served forecast drops the past errors that the wait has already ruled out, so the ETA moves later as a stage overruns. Each test trip is scored once an hour while a stage is running, which weights long stages more heavily.
+
+| Hourly snapshots while a stage runs | Forecasts | MAE ignoring the wait | MAE served | Median error | 80% interval coverage | ETAs already past if the wait is ignored |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| All | 2,508 | 1.50 | **1.23** | 0.72 | 71% | 8% |
+| Stage already over its typical time | 540 | 3.15 | **1.75** | 0.85 | 68% | 34% |
+
+The interval is too narrow here: it covers 71% of arrivals instead of 80%, and 68% once a stage is overdue.
 
 ### Backtest
 
 Each row rebuilds the plan, thresholds, priors and models using only trips that had arrived by that cutoff.
 
-| Trained on trips arrived by | Train / test trips | Cascade MAE (h), stages 1 to 4 | Direct MAE (h) | Plan MAE (h) | Coverage |
-| :--- | ---: | :--- | :--- | :--- | :--- |
-| 2018-09-22 03:58 | 1,050 / 354 | 1.35 / 1.34 / 1.18 / 1.08 | 1.32 / 1.33 / 1.21 / 1.07 | 1.47 / 1.39 / 1.25 / 1.11 | 81% / 81% / 80% / 77% |
-| 2018-09-25 22:05 | 1,487 / 353 | 1.14 / 1.09 / 1.01 / 1.01 | 1.04 / 0.98 / 0.93 / 0.89 | 1.23 / 1.15 / 1.06 / 1.02 | 80% / 79% / 78% / 73% |
-| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.94 / 0.91 / 0.88 / 0.80 | 0.89 / 0.86 / 0.83 / 0.76 | 1.04 / 0.96 / 0.93 / 0.83 | 83% / 82% / 80% / 80% |
+| Trained on trips arrived by | Train / test trips | Served MAE (h), stages 1 to 4 | Cascade alone (h) | Plan (h) | Coverage | Live MAE / coverage |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2018-09-22 03:58 | 1,050 / 354 | 1.34 / 1.29 / 1.17 / 1.06 | 1.35 / 1.34 / 1.18 / 1.08 | 1.47 / 1.39 / 1.25 / 1.11 | 78% / 80% / 81% / 85% | 1.81 / 77% |
+| 2018-09-25 22:05 | 1,487 / 353 | 1.05 / 0.96 / 0.91 / 0.91 | 1.14 / 1.09 / 1.01 / 1.01 | 1.23 / 1.15 / 1.06 / 1.02 | 80% / 82% / 82% / 81% | 1.22 / 76% |
+| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.91 / 0.86 / 0.82 / 0.77 | 0.94 / 0.91 / 0.88 / 0.80 | 1.04 / 0.96 / 0.93 / 0.83 | 84% / 84% / 82% / 83% | 1.23 / 71% |
 
 ### Late-risk calibration
 
 | Predicted late risk | Forecasts | Mean predicted | Observed late |
 | :--- | ---: | ---: | ---: |
-| 0% to 10% | 920 | 4% | 4% |
-| 10% to 30% | 645 | 18% | 11% |
-| 30% to 60% | 210 | 42% | 34% |
-| 60% to 80% | 43 | 69% | 72% |
-| 80% to 100% | 62 | 92% | 98% |
+| 0% to 10% | 1,091 | 5% | 3% |
+| 10% to 30% | 498 | 18% | 14% |
+| 30% to 60% | 169 | 43% | 36% |
+| 60% to 80% | 46 | 68% | 61% |
+| 80% to 100% | 76 | 95% | 97% |
 
 ### Method
 
@@ -180,10 +194,10 @@ Each row rebuilds the plan, thresholds, priors and models using only trips that 
 - **Route and vehicle priors:** out-of-fold for training trips.
 - **Hub load:** counts every truck in the feed, not only the modelled trips.
 - **Rollout-aware training:** later stages are trained on predicted upstream state, which is what they see at inference.
-- **Intervals:** split-conformal, fitted on out-of-fold rollouts.
-- **Tuning:** the weights of the central estimate were chosen on a chronological split inside the training window. The definition of "typical duration" was revised after seeing headline test results, so treat small differences between versions with care.
+- **Intervals and late risk:** both are read from the out-of-fold errors of the trip model, scaled by its predicted P10 to P90 width.
+- **Tuning:** sharing one trip model across stages, the interval scaling, the handling of elapsed time and dropping the separate late-risk classifier were all chosen on a chronological split inside the training window. So were the weights of the cascade's central estimate. The definition of "typical duration" was revised after seeing headline test results, so treat small differences between versions with care.
 
-**Known limits:** the feed covers 24 days, so there is no seasonality. Forecasts run from the last completed stage and do not use how long the current stage has already taken. Simulator effects are heuristic, not learned from interventions.
+**Known limits:** the feed covers 24 days, so there is no seasonality. Intervals are too narrow for trucks whose current stage is overdue. Simulator effects are heuristic, not learned from interventions.
 
 ---
 
@@ -238,7 +252,7 @@ Open `http://localhost:3000` to interact with the CascadeETA Control Plane (Next
 
 ### 5.6 Automated Test Suite
 ```bash
-# Run pytest verification suite (60 tests)
+# Run pytest verification suite (63 tests)
 python -m pytest tests/ -v
 ```
 
@@ -295,10 +309,10 @@ python -m pytest tests/ -v
 │   │   ├── pipeline.py                 # Scan-Level Labels, Typical Durations, Replay Clock
 │   │   └── schema.py                   # DuckDB DDL & Safe Thread Connections
 │   └── models/                         # ML Model Architectures
-│       ├── baselines.py                # Stage-Mean Heuristic & Direct LightGBM
+│       ├── baselines.py                # Stage-Mean Heuristic
+│       ├── arrival.py                  # Trip Arrival Model & Stage Reconciliation
 │       ├── cascade.py                  # Chained Stage-Cascade LightGBM Regressor
 │       ├── evaluate.py                 # Multi-Horizon Evaluation & Benchmark Runner
-│       ├── classifier.py               # Platt-Calibrated SLA Breach Classifier
 │       ├── explainer.py                # TreeSHAP Four-Bucket Attribution
 │       ├── risk.py                     # Late Probability & Risk Tiers
 │       ├── train.py                    # Shared Training Path

@@ -10,7 +10,7 @@ In modern multi-modal logistics networks, shipment delays rarely behave as isola
 2. **Propagated linearly** due to rigid transit schedules ($\alpha_k \approx 1.0$), or
 3. **Compound exponentially** if the shipment misses a departure tidal window, consolidation cutoff, customs operating shift, or encounters acute terminal queue congestion ($\alpha_k \gg 1.0$).
 
-The **CascadeETA System** replaces brittle monolithic end-to-end ETA regressions with a **Chained Stage-Cascade LightGBM Quantile and Explainability Engine** that predicts stage duration residuals $\Delta d^{(k)}$, tracks dynamic propagation multipliers $\alpha_k$, quantifies prediction intervals $[P_{10}, P_{50}, P_{90}]$, computes calibrated SLA breach probabilities, and explains variance via TreeSHAP feature attributions.
+The **CascadeETA System** combines a trip-level arrival model for the headline ETA with a **Chained Stage-Cascade LightGBM Quantile and Explainability Engine** that predicts stage duration residuals $\Delta d^{(k)}$, tracks dynamic propagation multipliers $\alpha_k$, quantifies prediction intervals $[P_{10}, P_{50}, P_{90}]$, computes calibrated SLA breach probabilities, and explains variance via TreeSHAP feature attributions.
 
 ---
 
@@ -61,15 +61,17 @@ for target percentiles $\alpha \in \{0.10, 0.50, 0.90\}$.
 To guarantee physical validity, predictions undergo monotonic isotonic projection:
 $$P_{10}^{(k)} \le P_{50}^{(k)} \le P_{90}^{(k)} \quad \forall k \in \{s+1, \dots, K\}$$
 
+These heads describe single stages. The headline ETA and its interval come from the trip model. The gap between it and the summed stages is spread over the remaining stages in proportion to their P10 to P90 width, except for the part caused by waiting, which goes to the running stage. No stage can end before the time it has already used.
+
 ### Contract 2: Calibrated SLA Breach Probability
-The feed has no contractual SLA. Let $\tau_{\text{SLA}}$ be the 80th percentile of training-trip overrun, relative to typical duration, at destination stage $K$. An ensemble LightGBM classifier predicts:
-$$p_{\text{raw}} = \mathbb{P}(\delta^{(K)} > \tau_{\text{SLA}} \mid X)$$
-which is passed through a **Platt-Calibrated (Sigmoid) Classifier** trained on out-of-fold GroupKFold validation splits to yield reliable, well-calibrated probabilities $P(\text{Breach}) \in [0, 1]$ satisfying:
-$$\mathbb{E}[\mathbb{I}(\delta^{(K)} > \tau_{\text{SLA}}) \mid P(\text{Breach}) = p] \approx p$$
+The feed has no contractual SLA. Let $\tau_{\text{SLA}}$ be the 80th percentile of training-trip overrun, relative to typical duration, at destination stage $K$. Let $m$ and $w$ be the trip model's predicted remaining delay and P10 to P90 width at stage $s$, and $e_1, \dots, e_n$ its out-of-fold errors divided by $w$. The probability is the share of those errors that ends past the threshold:
+$$P(\text{Late}) = \frac{\#\{i : \delta^{(s)} + m + w e_i > \tau_{\text{SLA}},\ m + w e_i \ge r\}}{\#\{i : m + w e_i \ge r\}}$$
+where $r$ is how far the running stage has already gone past its typical duration. At a stage end nothing has been ruled out and every error counts. The same restricted errors give the 80% arrival interval and the median ETA, so the three always agree. At least 20 errors are kept, however long the wait.
 
 ### Contract 3: Additive TreeSHAP Variance Attribution
 For the predicted median delay residual $\widehat{\Delta d}^{(k)}$, TreeSHAP calculates the exact additive feature contribution $\phi_i$ satisfying the local accuracy axiom:
 $$\sum_{i=1}^M \phi_i = \widehat{\Delta d}^{(k)} - \mathbb{E}[\Delta d^{(k)}]$$
+The served stage forecast adds the trip-level adjustment described in Contract 1 as a separate term.
 These individual feature SHAP values are grouped into 4 high-level operational buckets:
 1. **Upstream Inherited Delay**: $\phi_{\text{accumulated\_delay}} + \phi_{\text{delay\_velocity}} + \phi_{\text{upstream\_dwell\_zscore}}$
 2. **Port / Hub Congestion Impact**: $\phi_{\text{node\_arrival\_density\_24h}} + \phi_{\text{congestion\_x\_dwell}} + \phi_{\text{queue\_utilization}}$

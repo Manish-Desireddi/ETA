@@ -20,12 +20,13 @@ flowchart TD
         M3["Stage 3 Regressor\n(Quantiles 10, 50, 90)"]
         M4["Stage 4 Regressor\n(Quantiles 10, 50, 90)"]
         M5["Stage 5 Regressor\n(Quantiles 10, 50, 90)"]
-        CALIB["Platt-Calibrated SLA Classifier\nP(Delay > tau_SLA)"]
+        TRIP["Trip Arrival Model\n(headline ETA, interval, late risk)"]
         SHAP["TreeSHAP Explainer\n(4 Operational Buckets)"]
         
         DUCKDB --> SPLIT
         SPLIT --> M1 --> M2 --> M3 --> M4 --> M5
-        M5 --> CALIB
+        SPLIT --> TRIP
+        TRIP -->|"fits stage totals"| M5
         M1 & M2 & M3 & M4 & M5 --> SHAP
     end
 
@@ -35,7 +36,7 @@ flowchart TD
         REST_POST_SIMULATE["POST /api/shipments/{id}/simulate\n(Counterfactual Congestion, Dwell, Speed)"]
         REST_GET_EXPLAIN["GET /api/shipments/{id}/explain\n(TreeSHAP Waterfall Values)"]
         
-        M1 & M2 & M3 & M4 & M5 & CALIB & SHAP --> APILayer
+        M1 & M2 & M3 & M4 & M5 & TRIP & SHAP --> APILayer
     end
 
     subgraph UILayer ["Next.js Interactive Operator Workspace"]
@@ -62,11 +63,11 @@ flowchart TD
 - **Isolation:** Operates on pre-engineered feature sets passed from the Data Layer. Emits predictions, quantiles, and SHAP trees.
 - **Components:**
   - `split.py`: Out-of-time split at one instant; trips in flight at the cutoff are dropped.
-  - `baselines.py`: Stage-mean heuristic and a direct LightGBM with the same information as the cascade.
+  - `baselines.py`: Stage-mean heuristic.
+  - `arrival.py`: Trip-level arrival model, conditioning on time already elapsed, and the adjustment that makes cascade stages add up to it.
   - `risk.py`: Late-arrival probability and risk tiers.
   - `train.py`: Training path shared by the benchmark and API cold start.
   - `cascade.py`: Chained Stage-Cascade LightGBM Quantile Regressors ($M_{s \to s+1}$) with monotonic projection and dynamic downstream cutoff re-evaluation.
-  - `classifier.py`: Platt-calibrated (sigmoid) SLA breach probability model.
   - `explainer.py`: TreeSHAP attribution generator grouping feature impacts into 4 operational buckets.
   - `evaluate.py`: Multi-horizon benchmarking suite (MAE, RMSE, Pinball Loss, Interval Coverage, Brier score, Asymmetric cost) with dynamic cascade rollout.
 
