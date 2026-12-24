@@ -26,6 +26,8 @@ from src.config import settings
 from src.data.schema import get_db_connection, init_database
 
 LEG_KEY = ["trip_uuid", "source_center", "destination_center", "od_start_time"]
+# Written by src/data/locate_hubs.py; hubs it could not place are absent.
+HUB_LOCATIONS_CSV = settings.raw_csv_path.parents[1] / "hub_locations.csv"
 OSRM_BAND_EDGES_MIN = (30.0, 120.0, 480.0)
 LATE_PERCENTILE = 80.0
 MIN_BAND_LEGS = 50
@@ -385,7 +387,8 @@ def run_pipeline(
         _insert(conn, "shipment_stages", stages)
         _insert(conn, "node_telemetry", build_node_telemetry(legs, nodes, cutoff_ts))
         _insert(conn, "stage_history", build_stage_history(legs))
-        _insert(conn, "hubs", load_hubs(csv_path).filter(pl.col("node_id").is_in(nodes)))
+        hubs = load_hubs(csv_path).filter(pl.col("node_id").is_in(nodes))
+        _insert(conn, "hubs", hubs.join(pl.read_csv(HUB_LOCATIONS_CSV), on="node_id", how="left"))
         conn.executemany("INSERT INTO pipeline_metadata VALUES (?, ?)", [
             ("train_cutoff_ts", cutoff_ts.isoformat()),
             ("replay_ts", replay_ts.isoformat()),

@@ -7,6 +7,7 @@ import { CascadeTimelineDAG, StageCascadeData } from "../components/CascadeTimel
 import type { ShapBreakdown } from "../components/ShapWaterfallPanel";
 import type { SimulationResult } from "../components/WhatIfSimulator";
 import { AlertsMenu } from "../components/AlertsMenu";
+import { RouteMap } from "../components/RouteMap";
 import { StateBanner, UIStateType } from "../components/StateBanner";
 import { apiFetch, ApiError } from "../lib/api";
 import { formatFeedDate, formatFeedTime, formatRoute, formatShipmentId } from "../lib/formatters";
@@ -668,6 +669,15 @@ export default function DashboardPage() {
               });
             }}
             isLoading={isLoadingCascade}
+            routeMap={
+              <RouteMap
+                cascade={cascadeData}
+                shipments={shipments}
+                selectedShipmentId={selectedShipmentId}
+                selectedStageSeq={selectedStageSeq}
+                onSelectShipment={selectShipment}
+              />
+            }
           />
         </section>
 

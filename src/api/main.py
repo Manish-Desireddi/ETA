@@ -19,6 +19,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from src.api.access import ApiGuardMiddleware
 from src.api.schemas import (
+    HubLocation,
     ShipmentSummary,
     StageCascadeResponse,
     CounterfactualSimulationRequest,
@@ -92,6 +93,17 @@ def health_check(response: Response) -> Dict[str, Any]:
 @app.get("/metrics", tags=["System"], summary="Prometheus metrics")
 def metrics() -> Response:
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get(
+    "/api/hubs",
+    response_model=List[HubLocation],
+    tags=["Shipments"],
+    summary="Approximate hub positions (GeoNames, CC BY 4.0); hubs that could not be placed are left out"
+)
+def get_hubs(response: Response):
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    return CascadeETAMLService.get_instance().get_hub_locations()
 
 
 @app.get(

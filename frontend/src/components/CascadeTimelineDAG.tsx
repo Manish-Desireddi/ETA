@@ -99,6 +99,7 @@ interface CascadeTimelineDAGProps {
   onSelectStage: (seq: number) => void;
   inspectionHorizon: number;
   onHorizonChange: (horizon: number) => void;
+  routeMap?: React.ReactNode;
 }
 
 export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
@@ -109,6 +110,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
   onSelectStage,
   inspectionHorizon,
   onHorizonChange,
+  routeMap,
 }) => {
   const activeData = cascadeData || data || null;
   if (isLoading && !activeData) {
@@ -326,6 +328,8 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
             </div>
           );
         })()}
+
+        {routeMap}
 
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
           <span className="uppercase tracking-wider font-semibold">Stages</span>

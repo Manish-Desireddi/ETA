@@ -201,6 +201,10 @@ Speed and extra dwell are arithmetic: half the speed doubles the driving time le
 
 All three ranges include zero. In this feed a busy day at a hub barely lengthens a stop, and a delay is carried to the end of the trip almost unchanged. The simulator uses these estimates and shows the hub-load range with each result. They describe past trips and are not results of controlled tests.
 
+### Hub positions on the map
+
+The feed has no coordinates. Positions in `data/hub_locations.csv` come from GeoNames, matched by the postcode in the hub code or the city in its name, then checked against 2,557 road distances in the feed. 987 of the 1,040 hubs shown are placed and 53 are left out because nothing matched or the match was impossible. Positions are approximate, are used only for drawing, and never reach the model. To rebuild them, download [IN.zip](https://download.geonames.org/export/zip/IN.zip) and run `python -m src.data.locate_hubs IN.zip`, then the pipeline.
+
 ### Method
 
 - **Split:** training trips had arrived by the cutoff and test trips departed after it. The 40 trips on the road at the cutoff are in neither set.
@@ -308,6 +312,7 @@ Every push to `main` and every pull request runs the full suite against the raw 
 │   │   │   ├── CascadeTimelineDAG.tsx  # Dynamic Multi-Stage Timeline & Cones
 │   │   │   ├── CohortExplorer.tsx      # Cohort List (Risk Sort, Carrier, Status)
 │   │   │   ├── CookieConsentBanner.tsx # Consent Banner
+│   │   │   ├── RouteMap.tsx            # Trip Route & Live Trucks Map
 │   │   │   ├── ShapWaterfallPanel.tsx  # TreeSHAP Diverging-Bar Attribution
 │   │   │   ├── StateBanner.tsx         # Status Banners & Simulation Toast
 │   │   │   └── WhatIfSimulator.tsx     # Counterfactual Sliders & Baseline vs Scenario
@@ -328,6 +333,7 @@ Every push to `main` and every pull request runs the full suite against the raw 
 │   ├── data/                           # Data Pipeline & Feature Engineering
 │   │   ├── download_raw.py             # Raw Dataset Fetcher
 │   │   ├── features.py                 # 4-Tier Dynamic Feature Extractor
+│   │   ├── locate_hubs.py              # Approximate Hub Positions for the Map
 │   │   ├── imputer.py                  # Fallback for Feeds Without Arrival Scans (Unused Here)
 │   │   ├── pipeline.py                 # Scan-Level Labels, Typical Durations, Replay Clock
 │   │   └── schema.py                   # DuckDB DDL & Safe Thread Connections
@@ -397,4 +403,4 @@ A free instance (512 MB, 0.15 CPU) sleeps when idle and takes about a minute to 
 
 ## 8. License & Attribution
 
-Authored and engineered by **Manish Kumar Desireddi**. The code is released under the [MIT License](LICENSE). The licence does not cover the Delhivery trip data in `data/`, which belongs to its publisher.
+Authored and engineered by **Manish Kumar Desireddi**. The code is released under the [MIT License](LICENSE). The licence does not cover the Delhivery trip data in `data/`, which belongs to its publisher. Hub positions in `data/hub_locations.csv` are derived from [GeoNames](https://www.geonames.org) postcode data, used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

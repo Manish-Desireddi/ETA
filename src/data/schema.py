@@ -123,7 +123,9 @@ def init_database(db_path: Path = DEFAULT_DB_PATH) -> None:
     conn.execute("""
     CREATE TABLE IF NOT EXISTS hubs (
         node_id VARCHAR PRIMARY KEY,
-        hub_name VARCHAR
+        hub_name VARCHAR,
+        latitude DOUBLE,
+        longitude DOUBLE
     );
     """)
 

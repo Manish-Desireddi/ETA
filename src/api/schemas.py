@@ -26,10 +26,18 @@ class ShipmentSummary(BaseModel):
     current_stage_sequence: int
     total_stages: int = Field(default=5, description="Total stage count for this multi-leg journey")
     sla_breach_probability: Optional[float] = Field(None, description="Cohort list only; null once arrived")
+    last_hub_node: Optional[str] = Field(None, description="Cohort list only; hub of the latest finished stage")
     p50_eta_ts: Optional[str] = Field(None, description="Cohort list only; null once arrived")
     stalled_hours: Optional[float] = Field(
         None, description="Hours the running stage is past its P90 duration; null when it is within range"
     )
+
+
+class HubLocation(BaseModel):
+    node_id: str
+    name: str
+    latitude: float
+    longitude: float
 
 
 class StageDetail(BaseModel):

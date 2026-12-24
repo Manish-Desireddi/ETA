@@ -137,6 +137,7 @@ class CascadeETAMLService:
         self._stages_by_shipment: Dict[str, List[Dict[str, Any]]] = {}
         self._counts: Dict[str, Any] = {}
         self._hub_names: Dict[str, str] = {}
+        self._hub_locations: List[Dict[str, Any]] = []
         self._replay_ts: Optional[str] = None
 
     @classmethod
@@ -223,9 +224,12 @@ class CascadeETAMLService:
                     WHERE s.status <> 'PENDING' ORDER BY shipment_id, stage_sequence
                     """
                 ).df().to_dict(orient="records")
-                self._hub_names = {
-                    node: name for node, name in conn.execute("SELECT node_id, hub_name FROM hubs").fetchall() if name
-                }
+                hubs = conn.execute("SELECT node_id, hub_name, latitude, longitude FROM hubs ORDER BY node_id").fetchall()
+                self._hub_names = {node: name for node, name, _, _ in hubs if name}
+                self._hub_locations = [
+                    {"node_id": node, "name": name or node, "latitude": lat, "longitude": lon}
+                    for node, name, lat, lon in hubs if lat is not None
+                ]
                 self._replay_ts = conn.execute(
                     "SELECT value FROM pipeline_metadata WHERE key = 'replay_ts'"
                 ).fetchone()[0]
@@ -254,6 +258,7 @@ class CascadeETAMLService:
                     float(running["scheduled_duration_hours"]) + float(running["predicted_residual_p90"])
                 )
                 live = {
+                    "last_hub_node": str(stages[forecast.inspection_stage - 1]["to_node"]),
                     "sla_breach_probability": probability,
                     "p50_eta_ts": to_iso8601(forecast.arrival_times()[1]),
                     "stalled_hours": round(over, 2) if over > 0.0 else None,
@@ -379,6 +384,9 @@ class CascadeETAMLService:
             "brier_score": brier_score,
             "model_horizon_mae": model_horizon_mae
         }
+
+    def get_hub_locations(self) -> List[Dict[str, Any]]:
+        return self._hub_locations
 
     def get_shipments(
         self,

@@ -41,6 +41,7 @@ export interface ShipmentSummary {
   total_stages?: number;
   sla_breach_probability?: number | null;
   p50_eta_ts?: string | null;
+  last_hub_node?: string | null;
   stalled_hours?: number | null;
 }
 

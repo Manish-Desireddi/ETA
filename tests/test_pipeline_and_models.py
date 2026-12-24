@@ -439,3 +439,23 @@ def test_scenario_effects_are_measured_on_training_trips():
         assert a.n_stages == b.n_stages and abs(a.hours - b.hours) < 1e-3
     report = json.loads(settings.benchmark_metrics_path.read_text(encoding="utf-8"))
     assert report["scenario_effects"]["load_doubling"]["hours"] == saved.load_doubling.hours
+
+
+def test_placed_hubs_never_contradict_the_road_distances():
+    import numpy as np
+    import polars as pl
+    import pytest
+    from src.config import settings
+    from src.data.locate_hubs import TOLERANCE_KM, distance_km, load_road_legs
+    from src.data.pipeline import HUB_LOCATIONS_CSV
+
+    if not settings.raw_csv_path.exists():
+        pytest.skip("raw feed not downloaded")
+    position = {node: np.array([lat, lon]) for node, lat, lon in pl.read_csv(HUB_LOCATIONS_CSV).iter_rows()}
+    neighbours = load_road_legs(settings.raw_csv_path)
+    # Coordinates are stored to four decimals, about 11 m.
+    longest = max(
+        float(distance_km(position[a], position[b])) - road_km
+        for a in neighbours if a in position for b, road_km in neighbours[a] if b in position
+    )
+    assert longest <= TOLERANCE_KM + 0.1

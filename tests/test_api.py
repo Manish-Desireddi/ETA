@@ -784,3 +784,12 @@ def test_speed_scales_driving_time_exactly(client):
         assert abs(slowed["actual_duration_hours"] - first["actual_duration_hours"] - left) < 0.03
         checked += 1
     assert checked > 0
+
+
+def test_hubs_have_plausible_positions(client):
+    hubs = {h["node_id"]: h for h in client.get("/api/hubs").json()}
+    assert len(hubs) > 900
+    # India's extent, islands included.
+    assert all(6.0 < h["latitude"] < 37.5 and 68.0 < h["longitude"] < 97.5 for h in hubs.values())
+    live = client.get("/api/shipments?status=IN_TRANSIT&limit=300").json()
+    assert sum(s["last_hub_node"] in hubs for s in live) > 0.8 * len(live)
