@@ -813,7 +813,7 @@ export default function DashboardPage() {
         <div className="flex items-center gap-2 whitespace-nowrap">
           <span>Out-of-time validation</span>
           <span aria-hidden="true">&bull;</span>
-          <span className="text-[var(--text-secondary)] font-semibold">Chained cascade · LightGBM</span>
+          <span className="text-[var(--text-secondary)] font-semibold">Trip model + stage cascade · LightGBM</span>
         </div>
       </footer>
     </div>

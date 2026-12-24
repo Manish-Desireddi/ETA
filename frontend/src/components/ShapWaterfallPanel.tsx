@@ -14,6 +14,7 @@ export interface ShapBreakdown {
   hub_congestion_hours: number;
   customs_cutoff_hours: number;
   route_resistance_hours: number;
+  trip_adjustment_hours?: number;
   top_features: Array<{
     feature_name: string;
     shap_value_hours: number;
@@ -67,6 +68,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
     hub_congestion_hours,
     customs_cutoff_hours,
     route_resistance_hours,
+    trip_adjustment_hours = 0,
     top_features,
   } = activeShap;
 
@@ -92,6 +94,15 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
       delta: route_resistance_hours,
       desc: "Route historical delay rate, duration CV, and carrier reliability",
     },
+    ...(activeSeq > inspectionHorizon
+      ? [
+          {
+            name: "Trip-Level Adjustment",
+            delta: trip_adjustment_hours,
+            desc: "Fits this stage to the whole-trip arrival forecast and any time already elapsed",
+          },
+        ]
+      : []),
   ];
 
   // Calculate running cumulative positions

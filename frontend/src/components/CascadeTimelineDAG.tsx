@@ -82,6 +82,7 @@ export interface StageCascadeData {
   };
   stages: StageDetail[];
   inspection_stage: number;
+  current_stage_elapsed_hours?: number;
   p10_eta_ts: string;
   p50_eta_ts: string;
   p90_eta_ts: string;
@@ -142,6 +143,8 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
   const horizons = stages.map((s) => s.stage_sequence).filter((seq) => seq <= Math.max(1, lastHorizon));
   const riskColor = TIER_COLOR[activeData.risk_tier] ?? TIER_COLOR.LOW;
   const riskWord = TIER_WORD[activeData.risk_tier] ?? TIER_WORD.LOW;
+  const elapsedHours = activeData.current_stage_elapsed_hours ?? 0;
+  const runningSeq = elapsedHours >= 0.05 ? activeData.inspection_stage + 1 : null;
   const latenessAllowance = shipment.sla_target_hours - shipment.total_scheduled_duration_hours;
 
   return (
@@ -265,6 +268,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
           </div>
           <p className="text-xs text-[var(--text-muted)]">
             Stages up to {activeData.inspection_stage} are treated as observed; stages after it are predicted. Inspecting stage {selectedStageSeq}.
+            {runningSeq !== null && ` Stage ${runningSeq} has been running for ${elapsedHours.toFixed(1)}h, which the forecast accounts for.`}
           </p>
         </div>
       </div>
@@ -446,7 +450,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                           : "bg-[var(--surface-base)] text-[var(--text-muted)] border border-[var(--border-default)]"
                       }`}
                     >
-                      {stage.status}
+                      {stage.stage_sequence === runningSeq ? `Running ${elapsedHours.toFixed(1)}h` : stage.status}
                     </span>
                   </div>
                 </div>
