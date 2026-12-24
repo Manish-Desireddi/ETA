@@ -35,6 +35,7 @@ from src.data.pipeline import run_pipeline
 from src.data.schema import get_db_connection
 from src.models.arrival import apply_adjustments, stage_adjustments
 from src.models.baselines import NaiveConstantOffsetBaseline
+from src.models.explainer import StageCascadeTreeShapExplainer
 from src.models.risk import late_risk
 from src.models.split import create_out_of_time_split
 from src.models.train import JourneyStore, TrainedModels, load_journeys, save_models, train_models
@@ -301,7 +302,8 @@ def write_predictions(db_path: Path, models: TrainedModels, extractor: FeatureEx
 def evaluate_all_models(backtest: bool = False) -> Dict[str, Any]:
     db_path = Path(settings.database_path)
     models, extractor, journeys, scores, live, meta = fit_and_score(db_path)
-    explainer = save_models(models, settings.models_dir)
+    save_models(models, settings.models_dir)
+    explainer = StageCascadeTreeShapExplainer(models.cascade)
     report = {"dataset_metadata": meta, **summarize(scores), "live": summarize_live(live)}
     if backtest:
         with ProcessPoolExecutor(max_workers=len(BACKTEST_ORIGINS)) as pool:

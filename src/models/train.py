@@ -14,7 +14,6 @@ from src.data.features import FeatureExtractor
 from src.data.schema import get_db_connection
 from src.models.arrival import TripArrivalModel
 from src.models.cascade import ChainedStageCascadeRegressor
-from src.models.explainer import StageCascadeTreeShapExplainer
 
 
 @dataclass
@@ -55,10 +54,7 @@ def train_models(train_df: pl.DataFrame, extractor: FeatureExtractor, journeys: 
     return TrainedModels(arrival, cascade)
 
 
-def save_models(models: TrainedModels, models_dir: Path) -> StageCascadeTreeShapExplainer:
+def save_models(models: TrainedModels, models_dir: Path) -> None:
     models_dir.mkdir(parents=True, exist_ok=True)
-    explainer = StageCascadeTreeShapExplainer(models.cascade)
     joblib.dump(models.arrival, models_dir / "arrival_model.joblib", compress=3)
     joblib.dump(models.cascade, models_dir / "cascade_model.joblib", compress=3)
-    joblib.dump(explainer, models_dir / "explainer.joblib", compress=3)
-    return explainer

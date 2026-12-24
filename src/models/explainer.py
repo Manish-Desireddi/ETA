@@ -9,9 +9,8 @@ and groups them into four logistics operational buckets:
 Authored and engineered by Manish Kumar Desireddi.
 """
 
-from typing import Dict, List, Any, Tuple
+from typing import Any, Dict
 import numpy as np
-import shap
 
 from src.models.cascade import CENTER_WEIGHTS, FEATURE_COLUMNS, ChainedStageCascadeRegressor
 
@@ -62,18 +61,7 @@ class StageCascadeTreeShapExplainer:
 
     def __init__(self, cascade_model: ChainedStageCascadeRegressor):
         self.cascade_model = cascade_model
-        self.explainers_p50: Dict[int, shap.TreeExplainer] = {}
-        self.explainers_mean: Dict[int, shap.TreeExplainer] = {}
-        self.explainers_p90: Dict[int, shap.TreeExplainer] = {}
         self.feature_columns = FEATURE_COLUMNS
-        self._init_explainers()
-
-    def _init_explainers(self) -> None:
-        for k, stage_model in self.cascade_model.stage_models.items():
-            # Build TreeExplainers for median (0.50), expectation (mean), and upper-tail (0.90) models
-            self.explainers_p50[k] = shap.TreeExplainer(stage_model.models[0.50])
-            self.explainers_mean[k] = shap.TreeExplainer(stage_model.mean_model)
-            self.explainers_p90[k] = shap.TreeExplainer(stage_model.models[0.90])
 
     def explain_stage_prediction(self, stage_seq: int, X_sample: np.ndarray) -> Dict[str, Any]:
         """
@@ -83,26 +71,15 @@ class StageCascadeTreeShapExplainer:
         """
         # Nearest-stage key resolution fallback for unseen or high stage sequence numbers
         k_key = self.cascade_model.resolve_stage_key(stage_seq)
-        exp_p50 = self.explainers_p50[k_key]
-        exp_mean = self.explainers_mean[k_key]
-        exp_p90 = self.explainers_p90[k_key]
-
-        raw_sv_p50 = exp_p50.shap_values(X_sample)
-        raw_sv_mean = exp_mean.shap_values(X_sample)
-        raw_sv_p90 = exp_p90.shap_values(X_sample)
-
-        sv_p50 = raw_sv_p50[0].flatten() if isinstance(raw_sv_p50, list) else np.array(raw_sv_p50).flatten()
-        sv_mean = raw_sv_mean[0].flatten() if isinstance(raw_sv_mean, list) else np.array(raw_sv_mean).flatten()
-        sv_p90 = raw_sv_p90[0].flatten() if isinstance(raw_sv_p90, list) else np.array(raw_sv_p90).flatten()
-
-        ev_p50 = float(exp_p50.expected_value if np.isscalar(exp_p50.expected_value) else exp_p50.expected_value[0])
-        ev_mean = float(exp_mean.expected_value if np.isscalar(exp_mean.expected_value) else exp_mean.expected_value[0])
-        ev_p90 = float(exp_p90.expected_value if np.isscalar(exp_p90.expected_value) else exp_p90.expected_value[0])
-
-        # Blended SHAP values and base expected value matching calibrated_p50
-        w50, w_mean, w90 = CENTER_WEIGHTS
-        sv_blended = w50 * sv_p50 + w_mean * sv_mean + w90 * sv_p90
-        ev_blended = w50 * ev_p50 + w_mean * ev_mean + w90 * ev_p90
+        stage = self.cascade_model.stage_models[k_key]
+        # LightGBM's own TreeSHAP: same values as the shap package, without its import and
+        # per-tree setup, which cost seconds on a small container. The last column is the base value.
+        contributions = sum(
+            weight * head.booster_.predict(X_sample, pred_contrib=True, num_threads=1)[0]
+            for weight, head in zip(CENTER_WEIGHTS, (stage.models[0.50], stage.mean_model, stage.models[0.90]))
+            if weight > 0.0
+        )
+        sv_blended, ev_blended = contributions[:-1], float(contributions[-1])
 
         feature_shaps = {col: float(sv_blended[i]) for i, col in enumerate(self.feature_columns)}
 

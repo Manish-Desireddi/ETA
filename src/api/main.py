@@ -3,8 +3,14 @@ FastAPI Simulation & Explainability Backend for CascadeETA Multi-Stage System.
 Authored and engineered by Manish Kumar Desireddi.
 """
 
+import os
+
+# Requests score a few rows at a time. Worker pools sized to the host's cores spend a small
+# container's CPU quota on spinning, so cap them before the libraries load.
+for _pool in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLARS_MAX_THREADS"):
+    os.environ.setdefault(_pool, "1")
+
 from typing import List, Optional, Dict, Any
-import time
 from fastapi import FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager

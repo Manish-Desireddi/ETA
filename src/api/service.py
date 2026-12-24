@@ -2,7 +2,7 @@
 CascadeETA ML Service & In-Memory Inference/Simulation Engine.
 Provides sub-second querying, stage-cascade dynamic rollout, counterfactual simulations,
 and TreeSHAP feature attribution calculations.
-Ensures thread-safe read-only DuckDB access and persisted model loading (<100ms).
+Ensures thread-safe read-only DuckDB access and persisted model loading.
 Authored and engineered by Manish Kumar Desireddi.
 """
 
@@ -297,22 +297,15 @@ class CascadeETAMLService:
         models_dir = Path(settings.models_dir)
         cascade_path = models_dir / "cascade_model.joblib"
         arrival_path = models_dir / "arrival_model.joblib"
-        explainer_path = models_dir / "explainer.joblib"
 
         if cascade_path.exists() and arrival_path.exists():
             print(f"Loading pre-trained CascadeETA ML artifacts from {models_dir}...")
             self.cascade_model = joblib.load(cascade_path)
             self.arrival_model = joblib.load(arrival_path)
-            if explainer_path.exists():
-                try:
-                    self.explainer = joblib.load(explainer_path)
-                except Exception:
-                    self.explainer = StageCascadeTreeShapExplainer(self.cascade_model)
-            else:
-                self.explainer = StageCascadeTreeShapExplainer(self.cascade_model)
+            self.explainer = StageCascadeTreeShapExplainer(self.cascade_model)
             self._load_in_memory_cache()
             self._is_initialized = True
-            print("Pre-trained CascadeETA ML artifacts and in-memory cache loaded in <100ms.")
+            print("Pre-trained CascadeETA ML artifacts and in-memory cache loaded.")
             return
 
         print("No serialized model artifacts found. Training models in-memory and persisting to disk...")
@@ -320,7 +313,8 @@ class CascadeETAMLService:
         train_df, _, _ = create_out_of_time_split(matrix, self.feature_extractor.train_cutoff_ts)
         models = train_models(train_df, self.feature_extractor, load_journeys(self.db_path))
         self.arrival_model, self.cascade_model = models.arrival, models.cascade
-        self.explainer = save_models(models, models_dir)
+        save_models(models, models_dir)
+        self.explainer = StageCascadeTreeShapExplainer(self.cascade_model)
 
         self._load_in_memory_cache()
         self._is_initialized = True

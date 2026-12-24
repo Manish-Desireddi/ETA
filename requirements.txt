@@ -1,9 +1,10 @@
 # Pinned: the saved models in data/models are pickles tied to these versions.
 duckdb==1.5.6
 polars==1.43.2
+pandas==3.0.3
+pyarrow==25.0.0
 lightgbm==4.7.0
 scikit-learn==1.9.0
-shap==0.54.1
 fastapi==0.139.0
 uvicorn==0.51.0
 pydantic==2.13.4
