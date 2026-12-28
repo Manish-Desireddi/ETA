@@ -103,3 +103,39 @@ jobs:
       - name: Container logs
         if: failure()
         run: docker logs cascade-eta
+
+  deploy:
+    name: Deploy dashboard to Vercel
+    # The project's Vercel account has no GitHub link, so pushes reach Vercel only through this job.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, frontend, ui, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://cascade-eta-dashboard.vercel.app
+    env:
+      VERCEL_ORG_ID: team_tXc0PDsBeNNiIR7ABkZHXXAH
+      VERCEL_PROJECT_ID: prj_IDwv2duc74IMmmMLBX3mZCpkxncA
+      VERCEL_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install --global vercel@64.3.1
+      # Runs from the repository root: the project's own Root Directory setting points at frontend/.
+      - name: Fetch project settings
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          [ -n "$VERCEL_TOKEN" ] || { echo "::error::Add the VERCEL_TOKEN repository secret."; exit 1; }
+          vercel pull --yes --environment=production
+      # Without the token, which install and build scripts of dependencies could read.
+      - run: vercel build --prod
+      - name: Deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: vercel deploy --prebuilt --prod

@@ -415,6 +415,7 @@ A free instance (512 MB, 0.15 CPU) sleeps when idle and takes about a minute to 
    - `NEXT_PUBLIC_BACKEND_URL`: the same URL (used for client-side direct calls and CSP `connect-src`).
    - `NEXT_PUBLIC_APP_URL`: `https://<your-vercel-domain>.vercel.app` (used for canonical telemetry and metadata).
 4. Deploy. The Next.js control plane proxies API requests through the guarded client with the guarded API client.
+5. For later pushes, either connect the repository in Vercel, or let CI deploy. The `deploy` job in `.github/workflows/ci.yml` publishes `main` once every other job passes. It needs a `VERCEL_TOKEN` repository secret, and `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` in the workflow set to your own project. Use one or the other, or each push deploys twice.
 
 ### 7.4 Access Control
 - **API key (optional):** set `API_KEY` on the backend and the same value as `BACKEND_API_KEY` on Vercel. Direct calls then need an `X-API-Key` header. The dashboard keeps working because its server adds the key, which never reaches the browser. Without `API_KEY` the API is open, and it logs a warning at startup. Set the Vercel value and redeploy Vercel first, so the dashboard never loses access.

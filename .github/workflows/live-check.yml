@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      SITE: https://eta-eight-livid.vercel.app
+      SITE: https://cascade-eta-dashboard.vercel.app
       EXPECTED: ${{ github.sha }}
     steps:
       # A sleeping instance needs a minute to wake, and a new deploy a few to go live.

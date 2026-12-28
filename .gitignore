@@ -12,6 +12,7 @@ data/raw/
 # Node & Next.js
 frontend/node_modules/
 frontend/.next/
+.vercel/
 frontend/out/
 *.tsbuildinfo
 
