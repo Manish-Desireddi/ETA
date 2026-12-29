@@ -1,6 +1,6 @@
 import React from "react";
 import Link from "next/link";
-import { ArrowLeft, Shield, Database, Activity, GitBranch } from "lucide-react";
+import { ArrowLeft, Shield, Database, Activity } from "lucide-react";
 
 export const metadata = {
   title: "Telemetry Provenance & Data Governance | CascadeETA",

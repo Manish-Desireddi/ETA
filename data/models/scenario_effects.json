@@ -1,21 +1,21 @@
 {
   "load_doubling": {
-    "hours": 0.0349,
-    "low": -0.0056,
-    "high": 0.0754,
+    "hours": 0.0191,
+    "low": -0.0208,
+    "high": 0.059,
     "n_stages": 4906
   },
   "carry": {
     "DWELL": {
-      "hours": -0.0094,
-      "low": -0.0398,
-      "high": 0.0211,
+      "hours": -0.027,
+      "low": -0.0587,
+      "high": 0.0047,
       "n_stages": 4906
     },
     "TRANSIT": {
-      "hours": -0.0314,
-      "low": -0.0905,
-      "high": 0.0277,
+      "hours": -0.0969,
+      "low": -0.1793,
+      "high": -0.0144,
       "n_stages": 4763
     }
   }

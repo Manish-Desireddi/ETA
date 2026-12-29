@@ -46,6 +46,31 @@ test("a scenario is labelled and can be left", async ({ page }) => {
   await expect(page.getByLabel("Driving speed against normal")).toHaveValue("1");
 });
 
+test("badges describe each trip and stage without contradicting its numbers", async ({ page }) => {
+  const list = page.getByRole("region", { name: "Shipments", exact: true });
+  await expect(list.getByText("Very low").first()).toBeVisible();
+  await expect(list.getByText(/on time/i)).toHaveCount(0);
+
+  const stages = forecast(page).getByRole("button", { name: /^Stage \d+: / });
+  const minutes = (text: string) => {
+    const [, sign, value, unit] = text.match(/Vs\. typical\s*([+-]?)([\d.]+)\s*(min|h)/)!;
+    return (sign === "-" ? -1 : 1) * Number(value) * (unit === "h" ? 60 : 1);
+  };
+  for (const stage of await stages.all()) {
+    const text = await stage.innerText().then((t) => t.replace(/VS\. TYPICAL/, "Vs. typical"));
+    const off = minutes(text);
+    // A minute either side of the limit can round to it.
+    if (off > 16) expect(text).toContain("Slower than usual");
+    else if (off < -16) expect(text).toContain("Faster than usual");
+    else if (Math.abs(off) < 14) expect(text).toContain("About usual");
+  }
+});
+
+test("search engines get a robots file and a sitemap", async ({ request }) => {
+  expect(await (await request.get("/robots.txt")).text()).toContain("/sitemap.xml");
+  expect(await (await request.get("/sitemap.xml")).text()).toContain("/privacy</loc>");
+});
+
 test("switching trips drops the scenario", async ({ page }) => {
   await page.getByRole("button", { name: "What if" }).click();
   await page.getByLabel("Driving speed against normal").fill("0.6");
@@ -103,6 +128,8 @@ test("the map zooms, pans and opens a truck", async ({ page }) => {
 
   await page.getByRole("button", { name: "Reset the map" }).click();
   await expect(trucks).toHaveCount(all);
-  await trucks.last().press("Enter");
+  // The trip already open may be on any marker; opening that one would change nothing.
+  const openTrip = new URL(urlBefore).searchParams.get("shipment")!.slice(-6);
+  await trucks.and(page.locator(`:not([aria-label*="${openTrip}"])`)).last().press("Enter");
   await expect(page).not.toHaveURL(urlBefore);
 });

@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Bell, Check } from "lucide-react";
 import type { ShipmentSummary } from "./CohortExplorer";
-import { formatFeedTime, formatRoute, formatShipmentId } from "../lib/formatters";
+import { formatDuration, formatFeedTime, formatRoute, formatShipmentId } from "../lib/formatters";
 
 const SEEN_KEY = "cascade-eta-seen-alerts";
 const LEVEL_KEY = "cascade-eta-alert-level";
@@ -32,7 +32,7 @@ function toAlert(s: ShipmentSummary, level: number): TripAlert | null {
   if (!late && !stalled) return null;
   const reasons = [];
   if (late) reasons.push(`${Math.round((s.sla_breach_probability ?? 0) * 100)}% chance of arriving late`);
-  if (stalled) reasons.push(`Current stage is ${s.stalled_hours!.toFixed(1)}h past its expected range`);
+  if (stalled) reasons.push(`Current stage is ${formatDuration(s.stalled_hours!)} past its expected range`);
   return { key: `${s.shipment_id}:${late ? "late" : ""}:${stalled ? "stalled" : ""}`, shipment: s, reasons };
 }
 

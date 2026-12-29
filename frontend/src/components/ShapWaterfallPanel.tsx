@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { BarChart3, ShieldAlert, TrendingUp, TrendingDown, Info } from "lucide-react";
+import { BarChart3, Info } from "lucide-react";
 import { formatDelayHours, formatFeatureName } from "../lib/formatters";
 
 export interface ShapBreakdown {
@@ -220,7 +220,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
           <div className="bg-[var(--surface-base)] p-4 rounded-xl border border-[var(--border-default)] space-y-3">
             <div className="flex items-center justify-between text-xs text-[var(--text-muted)] border-b border-[var(--border-subtle)] pb-2">
               <span className="text-[var(--risk-low)]">← pulls earlier</span>
-              <span className="font-semibold uppercase tracking-wider">Effect on stage duration (hours)</span>
+              <span className="font-semibold uppercase tracking-wider">Effect on stage duration</span>
               <span className="text-[var(--risk-critical)]">pushes later →</span>
             </div>
             <Row label="Usual overrun for this kind of stage" value={base_value_hours} />
@@ -255,7 +255,7 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
                 <span className="text-[var(--text-secondary)] font-medium leading-tight pr-2" title={feat.feature_name}>
                   {formatFeatureName(feat.feature_name)}
                 </span>
-                <span className={`font-bold ${featFmt.colorClass}`}>
+                <span className={`whitespace-nowrap font-bold ${featFmt.colorClass}`}>
                   {featFmt.formatted}
                 </span>
               </div>

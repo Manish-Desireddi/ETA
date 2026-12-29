@@ -105,6 +105,9 @@ class TripArrivalModel:
             sum(recent for _, recent in history),
             float(len(remaining)),
             sum(float(st["scheduled_duration_hours"]) for st in remaining if st["stage_type"] == "DWELL"),
+            # A typical time read from one or two runs is a guess; this lets the range widen for it.
+            sum(1.0 / (1 + extractor.stage_history_count(st["stage_type"], st["from_node"], st["to_node"], now))
+                for st in remaining),
         ]
 
     def fit(self, train_df: pl.DataFrame, extractor, stages_by_shipment: Dict[str, List[dict]]) -> None:

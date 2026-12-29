@@ -3,17 +3,14 @@
 import React, { useEffect, useRef } from "react";
 import {
   ArrowRight,
-  AlertCircle,
-  CheckCircle2,
   Layers,
-  ShieldCheck,
-  GitCommit,
   Crosshair,
-  SlidersHorizontal,
   Building2,
 } from "lucide-react";
 import {
   formatDelayHours,
+  formatDuration,
+  formatRiskTier,
   formatShipmentId,
   formatHubTitle,
   formatHubCity,
@@ -29,12 +26,8 @@ const TIER_COLOR: Record<string, string> = {
   "NO RISK": "var(--risk-none)",
 };
 
-const TIER_WORD: Record<string, string> = {
-  CRITICAL: "Critical",
-  ELEVATED: "Elevated",
-  LOW: "Low",
-  "NO RISK": "On time",
-};
+// A stage within a quarter of an hour of its typical time is ordinary variation, not a delay.
+const USUAL_BAND_HOURS = 0.25;
 
 const STATUS_WORD: Record<string, string> = { COMPLETED: "Done", CURRENT: "Last finished", PREDICTED: "Ahead" };
 
@@ -110,7 +103,6 @@ interface CascadeTimelineDAGProps {
   isLoading: boolean;
   selectedStageSeq: number;
   onSelectStage: (seq: number) => void;
-  inspectionHorizon: number;
   onHorizonChange: (horizon: number) => void;
   routeMap?: React.ReactNode;
 }
@@ -121,7 +113,6 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
   isLoading,
   selectedStageSeq,
   onSelectStage,
-  inspectionHorizon,
   onHorizonChange,
   routeMap,
   scenario,
@@ -166,7 +157,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
       : stages.length - 1;
   const horizons = stages.map((s) => s.stage_sequence).filter((seq) => seq <= Math.max(1, lastHorizon));
   const riskColor = TIER_COLOR[activeData.risk_tier] ?? TIER_COLOR.LOW;
-  const riskWord = TIER_WORD[activeData.risk_tier] ?? TIER_WORD.LOW;
+  const riskWord = formatRiskTier(activeData.risk_tier);
   const elapsedHours = activeData.current_stage_elapsed_hours ?? 0;
   const runningSeq = elapsedHours >= 0.05 ? activeData.inspection_stage + 1 : null;
   const cardBorder = scenario ? "border-dashed border-[var(--risk-elevated)]" : "border-[var(--border-default)]";
@@ -260,7 +251,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
               <span className="absolute top-0 bottom-0 left-[30%] w-px bg-[var(--border-focus)] opacity-50" aria-hidden="true" />
               <span className="absolute top-0 bottom-0 left-[60%] w-px bg-[var(--border-focus)] opacity-50" aria-hidden="true" />
             </div>
-            <div className="text-xs text-[var(--text-muted)] mt-1.5">Late means over {latenessAllowance.toFixed(1)}h behind typical</div>
+            <div className="text-xs text-[var(--text-muted)] mt-1.5">Late means over {formatDuration(latenessAllowance)} behind typical</div>
           </div>
 
           <div className={`col-span-2 px-3 py-2 bg-[var(--surface-base)] border ${cardBorder} rounded-lg`}>
@@ -281,7 +272,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
             <strong className="text-[var(--risk-elevated)]">New route.</strong> The model has no past trips on it, so expect a less
             accurate forecast
             {routeErrorHours?.new && routeErrorHours.known
-              ? `: ${routeErrorHours.new.toFixed(1)}h average error in testing, against ${routeErrorHours.known.toFixed(1)}h on known routes.`
+              ? `: ${formatDuration(routeErrorHours.new)} average error in testing, against ${formatDuration(routeErrorHours.known)} on known routes.`
               : "."}
           </p>
         )}
@@ -322,7 +313,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
           </div>
           <p className="text-xs text-[var(--text-muted)]">
             Later stages are predicted.
-            {runningSeq !== null && ` Stage ${runningSeq} has been running for ${elapsedHours.toFixed(1)}h, which the forecast accounts for.`}
+            {runningSeq !== null && ` Stage ${runningSeq} has been running for ${formatDuration(elapsedHours)}, which the forecast accounts for.`}
           </p>
         </div>
       </div>
@@ -393,21 +384,13 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
           const isCurrent = stage.status === "CURRENT";
           const isPredicted = stage.status === "PREDICTED";
 
-          // Propagation alpha classification with strict sign-awareness
-          const isAheadOrRecovering = stage.accumulated_delay_hours <= 0 || stage.duration_residual_hours <= -0.05;
-          const alpha = isAheadOrRecovering ? Math.min(stage.alpha_k, 0.85) : stage.alpha_k;
-          const alphaLabel =
-            isAheadOrRecovering || alpha < 0.95
-              ? "Delay shrank"
-              : alpha > 1.20
-              ? "Delay grew"
-              : "Delay unchanged";
-          const alphaBadgeColor =
-            isAheadOrRecovering || alpha < 0.95
-              ? "bg-[var(--risk-low-bg)] text-[var(--risk-low)] border-[var(--risk-low-border)]"
-              : alpha > 1.20
-              ? "bg-[var(--risk-critical-bg)] text-[var(--risk-critical)] border-[var(--risk-critical-border)]"
-              : "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border-default)]";
+          const residual = stage.duration_residual_hours;
+          const [paceLabel, paceColor] =
+            residual >= USUAL_BAND_HOURS
+              ? ["Slower than usual", "bg-[var(--risk-critical-bg)] text-[var(--risk-critical)] border-[var(--risk-critical-border)]"]
+              : residual <= -USUAL_BAND_HOURS
+              ? ["Faster than usual", "bg-[var(--risk-low-bg)] text-[var(--risk-low)] border-[var(--risk-low-border)]"]
+              : ["About usual", "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border-default)]"];
 
           const residualFormatted = formatDelayHours(stage.duration_residual_hours);
           const accumulatedFormatted = formatDelayHours(stage.accumulated_delay_hours);
@@ -426,7 +409,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                 type="button"
                 onClick={() => onSelectStage(stage.stage_sequence)}
                 aria-pressed={isSelected}
-                aria-label={`Stage ${stage.stage_sequence}: ${stage.stage_name}, status ${stage.status}, ${alphaLabel.toLowerCase()}`}
+                aria-label={`Stage ${stage.stage_sequence}: ${stage.stage_name}, status ${stage.status}, ${paceLabel.toLowerCase()}`}
                 className={`w-full text-left p-3 rounded-xl border transition-all cursor-pointer relative z-10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)] ${
                   isSelected
                     ? "bg-[var(--surface-subtle)] border-[var(--border-focus)] shadow-lg ring-1 ring-[var(--border-focus)]"
@@ -489,10 +472,10 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                     </div>
                   </div>
 
-                  {/* Status & Alpha Badge */}
+                  {/* Pace and status badges */}
                   <div className="flex items-center gap-1.5">
-                    <span title={`Delay after this stage against the delay before it: ${alpha.toFixed(2)}x`} className={`px-2 py-0.5 text-xs font-mono font-bold rounded-md border ${alphaBadgeColor}`}>
-                      {alphaLabel}
+                    <span title={`${formatDelayHours(stage.duration_residual_hours).formatted} against the typical time for this stage`} className={`px-2 py-0.5 text-xs font-mono font-bold rounded-md border ${paceColor}`}>
+                      {paceLabel}
                     </span>
                     <span
                       className={`px-2 py-0.5 text-xs font-bold rounded-md uppercase tracking-wider font-mono ${
@@ -503,7 +486,7 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                           : "bg-[var(--surface-base)] text-[var(--text-muted)] border border-[var(--border-default)]"
                       }`}
                     >
-                      {stage.stage_sequence === runningSeq ? `Running ${elapsedHours.toFixed(1)}h` : STATUS_WORD[stage.status] ?? stage.status}
+                      {stage.stage_sequence === runningSeq ? `Running ${formatDuration(elapsedHours)}` : STATUS_WORD[stage.status] ?? stage.status}
                     </span>
                   </div>
                 </div>
@@ -511,15 +494,15 @@ export const CascadeTimelineDAG: React.FC<CascadeTimelineDAGProps> = ({
                 {/* Stage Metrics Grid */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono pt-2 border-t border-[var(--border-subtle)]">
                   <div>
-                    <span className="text-[var(--text-muted)] block text-xs uppercase" title="Median duration of this leg or hub; legs with little history use distance and vehicle type">Typical</span>
-                    <span className="text-[var(--text-secondary)]">{stage.scheduled_duration_hours.toFixed(1)}h</span>
+                    <span className="text-[var(--text-muted)] block text-xs uppercase" title="Median of earlier runs of this leg or hub, blended with an estimate from distance and vehicle type">Typical</span>
+                    <span className="text-[var(--text-secondary)]">{formatDuration(stage.scheduled_duration_hours)}</span>
                   </div>
                   <div>
                     <span className="text-[var(--text-muted)] block text-xs uppercase">
                       {isPredicted ? "Expected" : "Actual"}
                     </span>
                     <span className={isPredicted ? "text-[var(--text-primary)] font-semibold" : "text-[var(--text-secondary)]"}>
-                      {stage.actual_duration_hours.toFixed(1)}h
+                      {formatDuration(stage.actual_duration_hours)}
                     </span>
                   </div>
                   <div>

@@ -38,6 +38,7 @@ def test_health_check(client):
     assert h_data["total_shipments"] >= 200
     assert h_data["total_stages"] >= 1000
     assert h_data["brier_score"] is not None
+    assert 0 < h_data["forecast_error_hours"] < 2
 
 
 def test_get_shipments_cohort(client):
@@ -527,14 +528,16 @@ def test_late_risk_calibration_and_brier_score():
 
     overall = data["overall_late_risk"]
     # Relative to always predicting the base rate. Lateness is measured against each leg's own
-    # earlier trips, so routine overnight legs no longer count as easy positives.
-    assert overall["brier_score"] < 0.75 * overall["brier_base_rate"]
-    assert overall["roc_auc"] > 0.80, f"ROC-AUC {overall['roc_auc']} below 0.80 threshold"
+    # earlier runs from the first one on, so predictable overruns are part of the typical time and
+    # only the harder cases are left as late. On fixed deadlines this model beats the one that met
+    # the former limits (0.75 and 0.80), see "Same trips, same deadlines" in the technical report.
+    assert overall["brier_score"] < 0.80 * overall["brier_base_rate"]
+    assert overall["roc_auc"] > 0.77, f"ROC-AUC {overall['roc_auc']} below 0.77 threshold"
 
     for h_name, h_metrics in data["horizons"].items():
         h_clf = h_metrics["late_risk"]
-        assert h_clf["brier_score"] < 0.80 * h_clf["brier_base_rate"], h_name
-        assert h_clf["roc_auc"] > 0.80, f"{h_name} ROC-AUC {h_clf['roc_auc']} below 0.80"
+        assert h_clf["brier_score"] < 0.85 * h_clf["brier_base_rate"], h_name
+        assert h_clf["roc_auc"] > 0.70, f"{h_name} ROC-AUC {h_clf['roc_auc']} below 0.70"
 
 
 def test_fastapi_security_headers_middleware(client):

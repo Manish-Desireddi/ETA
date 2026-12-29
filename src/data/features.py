@@ -242,6 +242,13 @@ class FeatureExtractor:
             (sums[n] - sums[n - recent]) / recent,
         )
 
+    def stage_history_count(
+        self, stage_type: str, from_node: str, to_node: str, as_of_ts: datetime.datetime
+    ) -> int:
+        """Runs of this corridor or hub observed before as_of_ts."""
+        key = f"D|{from_node}" if str(stage_type).upper() == "DWELL" else f"T|{from_node}|{to_node}"
+        return bisect.bisect_left(self._history_ts.get(key, []), as_of_ts)
+
     def route_trip_count(self, route_id: str) -> int:
         """Completed training trips on this route."""
         return int(self._route_raw.get(route_id, (0.0,))[0])

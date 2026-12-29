@@ -2,7 +2,7 @@
  * Shared Formatting Utilities for CascadeETA Workspace.
  * Engineered by Manish Kumar Desireddi.
  * 
- * - formatDelayHours: Enforces a ±0.05h deadband, non-oxymoronic early/delayed labels, and semantic color classes.
+ * - formatDelayHours: Enforces a ±0.05h deadband, minutes below an hour, and semantic color classes.
  * - formatShipmentId: Shortens long trip identifier strings (e.g. TRIP-8606…6522).
  * - formatHub*: Render facility names exactly as the feed publishes them.
  * - formatFeed*: Render scan times in Indian time regardless of the viewer's zone.
@@ -19,17 +19,23 @@ export interface FormattedDelay {
   colorClass: string;
 }
 
+/** Unsigned duration: minutes below an hour ("6 min"), hours above ("1.6h"). */
+export function formatDuration(hours: number): string {
+  const minutes = Math.round(Math.abs(hours) * 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.abs(hours).toFixed(1)}h`;
+}
+
 /**
- * Formats a delay value in hours with an authoritative ±0.05h deadband.
- * `formatted` always returns a pure signed hour string ("-0.4h", "0.0h", "+1.2h") for additive TreeSHAP bars and simulator deltas.
- * `statusText` returns human schedule status ("0.4h Early", "On Pace", "+1.2h Delay") for shipment arrival status badges.
+ * Formats a delay with an authoritative ±0.05h (3 minute) deadband.
+ * `formatted` is always signed ("-24 min", "0 min", "+1.2h") for additive bars and simulator deltas.
+ * `statusText` is the plain-language form ("24 min early", "On pace", "+1.2h delay").
  */
 export function formatDelayHours(hours: number | null | undefined): FormattedDelay {
-  if (hours === null || hours === undefined || isNaN(hours)) {
+  if (hours === null || hours === undefined || isNaN(hours) || Math.abs(hours) < 0.05) {
     return {
-      formatted: "0.0h",
-      statusText: "On Pace",
-      statusLabel: "On Pace",
+      formatted: "0 min",
+      statusText: "On pace",
+      statusLabel: "On pace",
       isAhead: false,
       isOntime: true,
       isLate: false,
@@ -37,24 +43,11 @@ export function formatDelayHours(hours: number | null | undefined): FormattedDel
     };
   }
 
-  // Deadband threshold: ±0.05h (~3 minutes)
-  if (Math.abs(hours) < 0.05) {
+  const duration = formatDuration(hours);
+  if (hours > 0) {
     return {
-      formatted: "0.0h",
-      statusText: "On Pace",
-      statusLabel: "On Pace",
-      isAhead: false,
-      isOntime: true,
-      isLate: false,
-      colorClass: "text-[var(--text-muted)] font-mono",
-    };
-  }
-
-  if (hours >= 0.05) {
-    const formattedHours = hours.toFixed(1);
-    return {
-      formatted: `+${formattedHours}h`,
-      statusText: `+${formattedHours}h Delay`,
+      formatted: `+${duration}`,
+      statusText: `+${duration} delay`,
       statusLabel: "Delayed",
       isAhead: false,
       isOntime: false,
@@ -62,13 +55,10 @@ export function formatDelayHours(hours: number | null | undefined): FormattedDel
       colorClass: "text-[var(--risk-critical)] font-mono font-medium",
     };
   }
-
-  // hours <= -0.05 (ahead of schedule / negative delay)
-  const absHours = Math.abs(hours).toFixed(1);
   return {
-    formatted: `-${absHours}h`,
-    statusText: `${absHours}h Early`,
-    statusLabel: "Ahead of Pace",
+    formatted: `-${duration}`,
+    statusText: `${duration} early`,
+    statusLabel: "Ahead of pace",
     isAhead: true,
     isOntime: false,
     isLate: false,
@@ -76,17 +66,21 @@ export function formatDelayHours(hours: number | null | undefined): FormattedDel
   };
 }
 
+const TIER_WORD: Record<string, string> = {
+  CRITICAL: "Critical",
+  ELEVATED: "Elevated",
+  LOW: "Low",
+  "NO RISK": "Very low",
+};
+
 /**
- * Renders shipment arrival schedule status string ("0.4h Early", "On Pace", "+1.2h Delay").
+ * Badge for a trip. On the road the tier is a chance of being late, so it never says "On time":
+ * a trip can run behind typical and still be unlikely to pass its lateness limit. Once a trip has
+ * arrived the outcome is known.
  */
-export function formatScheduleStatus(hours: number | null | undefined): string {
-  if (hours === null || hours === undefined || isNaN(hours) || Math.abs(hours) < 0.05) {
-    return "On Pace";
-  }
-  if (hours <= -0.05) {
-    return `${Math.abs(hours).toFixed(1)}h Early`;
-  }
-  return `+${hours.toFixed(1)}h Delay`;
+export function formatRiskTier(tier: string, status?: string): string {
+  if (status === "COMPLETED") return tier === "CRITICAL" ? "Arrived late" : "Arrived on time";
+  return TIER_WORD[tier] ?? TIER_WORD.LOW;
 }
 
 /**

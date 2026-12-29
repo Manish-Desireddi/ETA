@@ -31,10 +31,9 @@ HUB_LOCATIONS_CSV = settings.raw_csv_path.parents[1] / "hub_locations.csv"
 OSRM_BAND_EDGES_MIN = (30.0, 120.0, 480.0)
 LATE_PERCENTILE = 80.0
 MIN_BAND_LEGS = 50
-# A leg or hub with this many earlier trips is planned from its own median. Some legs routinely
-# include an overnight hold; without this every ordinary run on them would be labelled late.
-MIN_OWN_HISTORY = 5
 MIN_PLAN_HOURS = 0.05
+# On a short trip the percentage alone would call a truck late after a few minutes.
+MIN_LATE_HOURS = 0.5
 
 
 @dataclass
@@ -123,16 +122,20 @@ def fit_plan(legs: pl.DataFrame, cutoff_ts: datetime.datetime) -> DurationPlan:
     return plan
 
 
-def _median_before(keys: List, observed: np.ndarray, hours: np.ndarray, asked: np.ndarray) -> List[Optional[float]]:
+def typical_hours(
+    keys: List, observed: np.ndarray, hours: np.ndarray, asked: np.ndarray, fallback: np.ndarray
+) -> np.ndarray:
     """
-    Per row, the median of same-key durations observed by the time that row's trip departed; None
-    when fewer than MIN_OWN_HISTORY. A trip never contributes to its own plan, so training and
-    test rows carry the same amount of information.
+    Per row, the median of same-key durations observed by the time that row's trip departed, with
+    the fallback counted as one more observation. Some legs routinely include an overnight hold, so
+    even one or two earlier runs say more than the road estimate; the extra vote damps a lone
+    freak run. A trip never contributes to its own plan, so training and test rows carry the same
+    amount of information.
     """
     groups: Dict[object, List[int]] = {}
     for i, key in enumerate(keys):
         groups.setdefault(key, []).append(i)
-    out: List[Optional[float]] = [None] * len(keys)
+    out = np.array(fallback, dtype=float)
     for members in groups.values():
         idx = np.array(members)
         known = idx[~np.isnan(hours[idx])]
@@ -140,30 +143,30 @@ def _median_before(keys: List, observed: np.ndarray, hours: np.ndarray, asked: n
         seen = np.searchsorted(observed[known], asked[idx], side="right")
         durations = hours[known]
         for i, n in zip(idx, seen):
-            if n >= MIN_OWN_HISTORY:
-                out[i] = float(np.median(durations[:n]))
+            if n:
+                out[i] = np.median(np.append(durations[:n], out[i]))
     return out
 
 
 def apply_plan(legs: pl.DataFrame, plan: DurationPlan) -> pl.DataFrame:
     """Typical duration of every leg and hub stop as known when its trip departed."""
     asked = legs.select(pl.col("dep_ts").min().over("trip_uuid")).to_series().to_numpy()
-    own_transit = _median_before(
+    by_pace, by_type = [], []
+    for route_type, band, osrm_min in legs.select("route_type", "band", "osrm_min").iter_rows():
+        by_pace.append(osrm_min / 60.0 * plan.pace.get((route_type, band), plan.pace_by_type[route_type]))
+        by_type.append(plan.dwell_hours[route_type])
+    transit = typical_hours(
         list(legs.select("source_center", "destination_center").iter_rows()),
-        legs["arr_ts"].to_numpy(), legs["transit_h"].to_numpy(), asked,
+        legs["arr_ts"].to_numpy(), legs["transit_h"].to_numpy(), asked, np.array(by_pace),
     )
-    own_dwell = _median_before(
+    dwell = typical_hours(
         legs["destination_center"].to_list(),
-        legs["next_dep_ts"].to_numpy(), legs["dwell_h"].fill_null(float("nan")).to_numpy(), asked,
+        legs["next_dep_ts"].to_numpy(), legs["dwell_h"].fill_null(float("nan")).to_numpy(), asked, np.array(by_type),
     )
-    transit, dwell = [], []
-    rows = legs.select("route_type", "band", "osrm_min").iter_rows()
-    for (route_type, band, osrm_min), own_t, own_d in zip(rows, own_transit, own_dwell):
-        if own_t is None:
-            own_t = osrm_min / 60.0 * plan.pace.get((route_type, band), plan.pace_by_type[route_type])
-        transit.append(max(MIN_PLAN_HOURS, own_t))
-        dwell.append(max(MIN_PLAN_HOURS, plan.dwell_hours[route_type] if own_d is None else own_d))
-    return legs.with_columns(pl.Series("plan_transit_h", transit), pl.Series("plan_dwell_h", dwell))
+    return legs.with_columns(
+        pl.Series("plan_transit_h", np.maximum(MIN_PLAN_HOURS, transit)),
+        pl.Series("plan_dwell_h", np.maximum(MIN_PLAN_HOURS, dwell)),
+    )
 
 
 def propagation_alpha(seq: int, residual: float, cum_delay: float, prev_cum_delay: float) -> float:
@@ -254,7 +257,7 @@ def build_tables(
             plan_clock = plan_end
         planned = sum(s["plan"] for s in specs)
         actual = sum(s["actual"] for s in specs)
-        target = planned * (1.0 + plan.late_ratio)
+        target = planned + max(MIN_LATE_HOURS, planned * plan.late_ratio)
         shipments.append({
             "shipment_id": trip_id, "carrier_id": f"DELHIVERY_{trip[0]['route_type'].upper()}",
             "route_id": trip[0]["route_schedule_uuid"],

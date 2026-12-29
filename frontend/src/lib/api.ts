@@ -19,12 +19,21 @@ export class ApiError extends Error {
   }
 }
 
+/** The caller cancelled the request, which is not a failure to report. */
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
+export function errorMessage(err: unknown, fallback: string): string {
+  return (err instanceof Error && err.message) || fallback;
+}
+
 export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, options);
-  } catch (err: any) {
-    if (err?.name === "AbortError" || (err instanceof DOMException && err.name === "AbortError")) {
+  } catch (err) {
+    if (isAbortError(err)) {
       throw err;
     }
     throw new ApiError(

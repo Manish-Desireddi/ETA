@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import {
   formatDelayHours,
+  formatDuration,
+  formatRiskTier,
   formatShipmentId,
   formatHubTitle,
   formatRoute,
@@ -54,11 +56,11 @@ interface CohortExplorerProps {
 
 const RISK_RANK: Record<string, number> = { CRITICAL: 0, ELEVATED: 1, LOW: 2, "NO RISK": 3 };
 
-const TIER_STYLE: Record<string, { label: string; color: string; bg: string; border: string }> = {
-  CRITICAL: { label: "Critical", color: "var(--risk-critical)", bg: "var(--risk-critical-bg)", border: "var(--risk-critical-border)" },
-  ELEVATED: { label: "Elevated", color: "var(--risk-elevated)", bg: "var(--risk-elevated-bg)", border: "var(--risk-elevated-border)" },
-  LOW: { label: "Low", color: "var(--risk-low)", bg: "var(--risk-low-bg)", border: "var(--risk-low-border)" },
-  "NO RISK": { label: "On time", color: "var(--risk-none)", bg: "var(--risk-none-bg)", border: "var(--risk-none-border)" },
+const TIER_STYLE: Record<string, { color: string; bg: string; border: string }> = {
+  CRITICAL: { color: "var(--risk-critical)", bg: "var(--risk-critical-bg)", border: "var(--risk-critical-border)" },
+  ELEVATED: { color: "var(--risk-elevated)", bg: "var(--risk-elevated-bg)", border: "var(--risk-elevated-border)" },
+  LOW: { color: "var(--risk-low)", bg: "var(--risk-low-bg)", border: "var(--risk-low-border)" },
+  "NO RISK": { color: "var(--risk-none)", bg: "var(--risk-none-bg)", border: "var(--risk-none-border)" },
 };
 
 export const CohortExplorer: React.FC<CohortExplorerProps> = ({
@@ -195,7 +197,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
                 className="min-h-8 px-2.5 rounded-full text-xs font-semibold border border-[var(--border-default)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] transition-colors flex items-center gap-1.5"
               >
                 <span className="w-2 h-2 rounded-full" style={{ background: t.color }} aria-hidden="true" />
-                {t.label}
+                {formatRiskTier(tier)}
                 <span className="font-mono">{tierCounts[tier] ?? 0}</span>
               </button>
             );
@@ -263,7 +265,6 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
             const isSelected = s.shipment_id === selectedShipmentId;
             const isCritical = s.risk_tier === "CRITICAL";
             const isElevated = s.risk_tier === "ELEVATED";
-            const isNoRisk = s.risk_tier === "NO RISK";
             const delayFmt = formatDelayHours(s.total_delay_hours);
 
             const tier = TIER_STYLE[s.risk_tier] ?? TIER_STYLE.LOW;
@@ -274,7 +275,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
                 key={s.shipment_id}
                 onClick={() => onSelectShipment(s.shipment_id)}
                 aria-pressed={isSelected}
-                aria-label={`Shipment ${s.shipment_id}, ${formatRoute(s.origin_name, s.destination_name)}, vehicle ${s.carrier_id}, risk ${s.risk_tier}, delay ${s.total_delay_hours} hours`}
+                aria-label={`Shipment ${s.shipment_id}, ${formatRoute(s.origin_name, s.destination_name)}, vehicle ${s.carrier_id}, ${s.status === "COMPLETED" ? "" : "late risk "}${formatRiskTier(s.risk_tier, s.status).toLowerCase()}, ${delayFmt.statusText}`}
                 style={{ borderLeftColor: tier.color }}
                 className={`w-full text-left py-3 pl-3.5 pr-3 rounded-lg border border-l-[5px] transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)] ${
                   isSelected
@@ -297,7 +298,7 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
                     ) : (
                       <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
                     )}
-                    {tier.label}
+                    {formatRiskTier(s.risk_tier, s.status)}
                   </span>
                 </div>
 
@@ -315,7 +316,9 @@ export const CohortExplorer: React.FC<CohortExplorerProps> = ({
                 <div className="flex items-center justify-between text-xs pt-1.5 border-t border-[var(--border-subtle)]">
                   <div className="flex items-center gap-1 text-[var(--text-muted)]">
                     <Clock className="w-3 h-3" aria-hidden="true" />
-                    <span>Typical {s.total_scheduled_duration_hours.toFixed(1)}h</span>
+                    <span title="A trip counts as late once its delay passes this limit">
+                      Late past +{formatDuration(s.sla_target_hours - s.total_scheduled_duration_hours)}
+                    </span>
                   </div>
                   <div className={`font-mono font-semibold text-xs ${delayFmt.colorClass}`}>
                     {delayFmt.statusText}

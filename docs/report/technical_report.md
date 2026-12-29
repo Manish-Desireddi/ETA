@@ -9,7 +9,7 @@
 ## Abstract
 CascadeETA forecasts arrival times for multi-leg truck trips from scan data. It rebuilds each trip as alternating transit and hub-dwell stages with observed start and end times, forecasts the final arrival with one trip-level LightGBM and splits it across the remaining stages with a chained cascade. It reports an 80% arrival interval, a calibrated late-arrival probability and a TreeSHAP attribution per stage.
 
-On 470 out-of-time trips from the Delhivery feed, mean ETA error is 0.91 h after the first stage and 0.77 h after the fourth, against 1.04 h and 0.83 h for each leg's own typical duration. The 80% interval covers 82% to 84% of arrivals at stage ends and 82% while a stage is running. Using the time already elapsed cuts error on overdue stages from 3.15 h to 1.75 h. The trip-level model is more accurate than summing the cascade, which is kept for the per-stage output.
+On 470 out-of-time trips from the Delhivery feed, mean ETA error is 0.85 h after the first stage and 0.71 h after the fourth, against 0.88 h and 0.72 h for each leg's own typical duration. The 80% interval covers 82% to 84% of arrivals at stage ends and 81% while a stage is running. Using the time already elapsed cuts error on overdue stages from 3.07 h to 1.61 h. Over three test windows the trip-level model is more accurate than summing the cascade, which is kept for the per-stage output.
 
 Earlier versions of this report scored against partly imputed arrivals on 50 trips. Those figures are withdrawn.
 
@@ -41,8 +41,8 @@ $$\alpha_k = (1 + \gamma_k) + \frac{\epsilon^{(k)}}{\delta^{(k-1)}}$$
 Every row of a leg in the feed carries a cutoff scan and the remaining transit time. Adding the two gives the same arrival time on every row of a leg, to within one minute, for all 26,369 legs, and the earliest cutoff scan is the departure. Transit time and hub dwell are therefore observed. No stage is imputed.
 
 - **Journeys:** 2,350 trips with at least three legs and an unbroken chain of hubs (15,648 stages). Trips with a gap in the chain are excluded. Round trips are included.
-- **Typical duration:** the feed has no published schedule. Each leg and hub stop is planned at the median of its own earlier trips, as known when the trip departed. With fewer than five earlier trips it falls back to OSRM driving time scaled by the median pace for that vehicle type and distance.
-- **Late:** the feed has no contractual SLA. A trip is late when it overruns its typical duration by more than the 80th percentile of training trips.
+- **Typical duration:** the feed has no published schedule. Each leg and hub stop is planned at the median of its own earlier runs, as known when the trip departed. An estimate counts as one more run: for a leg, OSRM driving time scaled by the median pace for that vehicle type and distance; for a stop, the median stop of that vehicle type. With no earlier runs the estimate is used alone.
+- **Late:** the feed has no contractual SLA. A trip is late when it overruns its typical duration by more than the 80th percentile of training trips, and by at least half an hour.
 - **Replay clock:** the workspace is frozen at 3 Oct 2018, 04:26 IST. Status, and the furthest stage a forecast can start from, follow from that instant, so a truck on the road never exposes its outcome.
 - **Time zone:** scan times are treated as Indian local time.
 
@@ -87,28 +87,29 @@ The served forecast is one trip-level LightGBM for the headline ETA, interval an
 
 | Forecast made | Typical plan | Stage-mean heuristic | Cascade alone | Served forecast | Served 95% CI | Median error |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| After stage 1 | 1.04 | 1.27 | 0.94 | **0.91** | 0.78 to 1.04 | 0.47 |
-| After stage 2 | 0.96 | 1.20 | 0.91 | **0.86** | 0.74 to 0.99 | 0.47 |
-| After stage 3 | 0.93 | 1.18 | 0.87 | **0.83** | 0.71 to 0.96 | 0.43 |
-| After stage 4 | 0.83 | 1.10 | 0.79 | **0.77** | 0.65 to 0.91 | 0.36 |
+| After stage 1 | 0.88 | 0.95 | 0.83 | **0.85** | 0.72 to 0.98 | 0.43 |
+| After stage 2 | 0.82 | 0.90 | 0.81 | **0.79** | 0.67 to 0.93 | 0.39 |
+| After stage 3 | 0.78 | 0.87 | 0.78 | **0.76** | 0.64 to 0.90 | 0.36 |
+| After stage 4 | 0.72 | 0.83 | 0.74 | **0.71** | 0.59 to 0.85 | 0.30 |
 
 | Forecast made | 80% interval coverage | Interval width (h) | Late-risk AUC | Brier | Brier of base rate |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| After stage 1 | 83% | 2.8 | 0.85 | 0.082 | 0.122 |
-| After stage 2 | 82% | 2.7 | 0.86 | 0.080 | 0.122 |
-| After stage 3 | 82% | 2.6 | 0.87 | 0.075 | 0.122 |
-| After stage 4 | 82% | 2.4 | 0.88 | 0.074 | 0.122 |
+| After stage 1 | 83% | 2.5 | 0.73 | 0.111 | 0.134 |
+| After stage 2 | 82% | 2.4 | 0.77 | 0.106 | 0.134 |
+| After stage 3 | 82% | 2.3 | 0.80 | 0.102 | 0.134 |
+| After stage 4 | 84% | 2.1 | 0.85 | 0.090 | 0.134 |
 
-- **Against the plan:** the served forecast cuts MAE by 12% after stage 1 and 7% after stage 4. Most of the accuracy comes from planning each leg on its own history.
-- **Against the cascade alone:** lower error at every stage. The gap is statistically clear after stage 2 only. Fitting the stages to the trip total also lowers the error of the individual stages slightly.
-- **Late risk:** AUC 0.86 overall and 0.81 when trips already past the threshold are excluded.
+- **Against the typical time:** averaged over the four forecasts, the served error is 0.78 h against 0.80 h, a gain of 1.4 minutes per forecast (95% range 0.0 to 2.7). Most of the accuracy comes from the typical times themselves, which already use each leg's own history. The model adds 12 minutes when the rest of the trip runs over 2 h early or late, and about 0.5 minutes otherwise. Its other job is the range and the late risk, which a typical time cannot give.
+- **Where the error is:** the worst 5% of forecasts make up 36% of the total error. The feed has no weather, traffic or breakdown data that could explain them.
+- **Against the cascade alone:** lower error after stages 2 to 4 here, and after every stage in both backtests. No gap on this test window is statistically clear.
+- **Late risk:** AUC 0.79 overall and 0.71 when trips already past the threshold are excluded.
 
 | Forecast made | Served minus cascade, MAE (h) | 95% CI | Error per stage: cascade | Error per stage: served |
 | :--- | ---: | ---: | ---: | ---: |
-| After stage 1 | -0.028 | -0.09 to 0.02 | 0.334 | 0.332 |
-| After stage 2 | -0.046 | -0.10 to -0.00 | 0.360 | 0.357 |
-| After stage 3 | -0.042 | -0.09 to 0.00 | 0.420 | 0.410 |
-| After stage 4 | -0.014 | -0.05 to 0.02 | 0.519 | 0.514 |
+| After stage 1 | 0.013 | -0.02 to 0.05 | 0.320 | 0.321 |
+| After stage 2 | -0.021 | -0.05 to 0.01 | 0.343 | 0.340 |
+| After stage 3 | -0.027 | -0.06 to 0.00 | 0.397 | 0.394 |
+| After stage 4 | -0.026 | -0.05 to 0.00 | 0.480 | 0.463 |
 
 ### Forecasts for trucks on the road
 
@@ -116,8 +117,8 @@ A forecast made at the last scan goes stale while the next stage runs. The serve
 
 | Hourly snapshots while a stage runs | Forecasts | MAE ignoring the wait | MAE served | Median error | 80% interval coverage | ETAs already past if the wait is ignored |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| All | 2,508 | 1.49 | **1.23** | 0.72 | 82% | 8% |
-| Stage already over its typical time | 540 | 3.12 | **1.75** | 0.90 | 78% | 33% |
+| All | 2,508 | 1.39 | **1.12** | 0.62 | 81% | 7% |
+| Stage already over its typical time | 473 | 3.07 | **1.61** | 0.68 | 76% | 36% |
 
 The interval gets extra width here, measured on held-out training trips: ruling errors out assumes later stages run to plan, but trips often win time back.
 
@@ -127,52 +128,67 @@ Each row rebuilds the plan, thresholds, priors and models using only trips that 
 
 | Trained on trips arrived by | Train / test trips | Served MAE (h), stages 1 to 4 | Cascade alone (h) | Plan (h) | Coverage | Live MAE / coverage |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2018-09-22 03:58 | 1,050 / 354 | 1.34 / 1.27 / 1.16 / 1.04 | 1.33 / 1.30 / 1.15 / 1.05 | 1.47 / 1.39 / 1.25 / 1.11 | 77% / 79% / 82% / 85% | 1.83 / 85% |
-| 2018-09-25 22:05 | 1,487 / 353 | 1.06 / 0.97 / 0.92 / 0.91 | 1.11 / 1.06 / 0.98 / 0.99 | 1.23 / 1.15 / 1.06 / 1.02 | 81% / 83% / 81% / 81% | 1.25 / 83% |
-| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.91 / 0.86 / 0.83 / 0.77 | 0.94 / 0.91 / 0.87 / 0.79 | 1.04 / 0.96 / 0.93 / 0.83 | 83% / 82% / 82% / 82% | 1.23 / 82% |
+| 2018-09-22 03:58 | 1,050 / 354 | 1.12 / 1.12 / 1.03 / 0.90 | 1.21 / 1.18 / 1.08 / 0.96 | 1.21 / 1.15 / 1.04 / 0.91 | 79% / 82% / 80% / 84% | 1.57 / 81% |
+| 2018-09-25 22:05 | 1,487 / 353 | 1.01 / 0.94 / 0.87 / 0.84 | 1.03 / 0.97 / 0.91 / 0.88 | 1.06 / 0.97 / 0.90 / 0.86 | 78% / 80% / 84% / 84% | 1.30 / 82% |
+| 2018-09-28 23:47 (headline) | 1,840 / 470 | 0.85 / 0.79 / 0.76 / 0.71 | 0.83 / 0.81 / 0.78 / 0.74 | 0.88 / 0.82 / 0.78 / 0.72 | 83% / 82% / 82% / 84% | 1.12 / 81% |
 
 ### Late-risk calibration
 
 | Predicted late risk | Forecasts | Mean predicted | Observed late |
 | :--- | ---: | ---: | ---: |
-| 0% to 10% | 1,103 | 5% | 3% |
-| 10% to 30% | 488 | 17% | 14% |
-| 30% to 60% | 159 | 42% | 38% |
-| 60% to 80% | 48 | 69% | 52% |
-| 80% to 100% | 82 | 94% | 96% |
+| 0% to 10% | 848 | 6% | 6% |
+| 10% to 30% | 704 | 18% | 15% |
+| 30% to 60% | 237 | 40% | 28% |
+| 60% to 80% | 21 | 70% | 67% |
+| 80% to 100% | 70 | 95% | 94% |
 
 ### Stage-to-stage delay autocorrelation (training trips)
 
 | Stages | Correlation of cumulative delay |
 | :--- | ---: |
-| 1 to 2 | 0.85 |
-| 2 to 3 | 0.92 |
-| 3 to 4 | 0.91 |
+| 1 to 2 | 0.87 |
+| 2 to 3 | 0.94 |
+| 3 to 4 | 0.90 |
 | 4 to 5 | 0.68 |
 | 5 to 6 | 0.77 |
-| 6 to 7 | 0.80 |
+| 6 to 7 | 0.79 |
+
+Risks between 30% and 60% ran high here and in the earliest backtest, and low in the other one. The same risks are accurate on held-out training trips, and recalibrating them there did not help on any test window, so they are left as they are.
+
+### Same trips, same deadlines
+
+Typical times used to need five earlier runs of a leg before they used its history. Now the first run counts. That moves overruns that were predictable into the typical time, so the trips still called late are harder to foresee and the late-risk scores above cannot be compared with earlier versions. This table scores both versions on the same 1,880 forecasts with the deadlines held fixed.
+
+| Deadlines from | Model | MAE (h) | Late-risk AUC | Brier |
+| :--- | :--- | ---: | ---: | ---: |
+| Previous typical times | Previous | 0.84 | 0.863 | 0.078 |
+| Previous typical times | Current | **0.78** | **0.889** | **0.067** |
+| Current typical times | Previous | 0.84 | 0.767 | 0.109 |
+| Current typical times | Current | **0.78** | **0.789** | **0.102** |
+
+Of the 695 legs with five or more completed trips, 29 now usually run more than half an hour off their typical time, down from 76.
 
 ### Where forecasts are weaker
 
 | Trips | Test trips | MAE (h) | 80% interval coverage | Observed late | Mean predicted late |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| Up to 4 typical hours | 73 | 0.42 | 83% | 20% | 24% |
-| 4 to 8 hours | 218 | 0.82 | 84% | 18% | 19% |
-| 8 to 16 hours | 116 | 0.98 | 81% | 9% | 11% |
-| Over 16 hours | 63 | 1.16 | 80% | 3% | 8% |
-| New route | 58 | 1.06 | 77% | 36% | 30% |
-| Known route | 412 | 0.81 | 83% | 11% | 15% |
+| Up to 4 typical hours | 64 | 0.26 | 85% | 20% | 23% |
+| 4 to 8 hours | 219 | 0.75 | 84% | 20% | 21% |
+| 8 to 16 hours | 122 | 0.94 | 83% | 8% | 17% |
+| Over 16 hours | 65 | 1.08 | 74% | 11% | 11% |
+| New route | 58 | 0.91 | 82% | 28% | 28% |
+| Known route | 412 | 0.76 | 83% | 14% | 17% |
 
-Interval width is calibrated separately for each trip length on held-out training trips. New routes have no past trips in training; their error was also higher in both backtests, so the workspace marks them.
+Interval width is calibrated separately for each trip length on held-out training trips, and it widens for stages whose typical time rests on few runs. New routes have no past trips in training; their error was also higher in both backtests, so the workspace marks them.
 
 ### Alert levels
 
 | Alert at late risk of | Late trips caught | Alerts that were right |
 | :--- | ---: | ---: |
-| 20% | 73% | 45% |
-| 30% | 62% | 57% |
-| 45% | 48% | 69% |
-| 60% | 39% | 80% |
+| 20% | 66% | 34% |
+| 30% | 49% | 44% |
+| 45% | 35% | 69% |
+| 60% | 27% | 88% |
 
 Users choose the level in the alerts panel; it starts at 30%. Shares count one forecast after each of the first four stages.
 
@@ -182,11 +198,11 @@ Speed and extra dwell are arithmetic: half the speed doubles the driving time le
 
 | Effect | Estimate | 95% range | Stages |
 | :--- | ---: | ---: | ---: |
-| Hub stop when the 24 h load doubles | +2.1 min | -0.3 to +4.5 | 4,906 |
-| Hub stop per hour of inherited delay | -0.6 min | -2.4 to +1.3 | 4,906 |
-| Leg per hour of inherited delay | -1.9 min | -5.4 to +1.7 | 4,763 |
+| Hub stop when the 24 h load doubles | +1.1 min | -1.2 to +3.5 | 4,906 |
+| Hub stop per hour of inherited delay | -1.6 min | -3.5 to +0.3 | 4,906 |
+| Leg per hour of inherited delay | -5.8 min | -10.8 to -0.9 | 4,763 |
 
-All three ranges include zero. In this feed a busy day at a hub barely lengthens a stop, and a delay is carried to the end of the trip almost unchanged. The simulator uses these estimates and shows the hub-load range with each result. They describe past trips and are not results of controlled tests.
+Only the effect on legs is clearly different from zero: drivers win back about 6 minutes of each inherited hour per leg. A busy day at a hub barely lengthens a stop, and most of a delay is carried to the end of the trip. The simulator uses these estimates and shows the hub-load range with each result. They describe past trips and are not results of controlled tests.
 
 ### Method
 
@@ -197,7 +213,7 @@ All three ranges include zero. In this feed a busy day at a hub barely lengthens
 - **Hub load:** counts every truck in the feed, not only the modelled trips.
 - **Rollout-aware training:** later stages are trained on predicted upstream state, which is what they see at inference.
 - **Intervals and late risk:** both are read from the out-of-fold errors of the trip model, scaled by its predicted P10 to P90 width and a factor for the trip's length. While a stage is running the interval also gets a margin fitted on hourly looks at held-out training trips.
-- **Tuning:** sharing one trip model across stages, the interval scaling, the handling of elapsed time, the margin on live intervals and dropping the separate late-risk classifier were all chosen on a chronological split inside the training window. So were the weights of the cascade's central estimate. The definition of "typical duration" was revised after seeing headline test results, so treat small differences between versions with care.
+- **Tuning:** sharing one trip model across stages, the interval scaling, the handling of elapsed time, the margin on live intervals and dropping the separate late-risk classifier were all chosen on a chronological split inside the training window. So were the weights of the cascade's central estimate. The current rule for typical duration was chosen on training-window runs, but the reason to revisit it came from headline test results, and tests of the late-risk calibration looked at all three windows, so treat small differences between versions with care.
 
 **Known limits:** the feed covers 24 days, so there is no seasonality. Simulator effects are averages over past trips, not results of controlled tests.
 

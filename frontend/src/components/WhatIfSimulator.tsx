@@ -2,7 +2,9 @@
 
 import React, { useState, useEffect } from "react";
 import { Sliders, RotateCcw, Clock, Gauge, Play } from "lucide-react";
-import { formatDelayHours, formatShipmentId, formatFeedTime } from "../lib/formatters";
+import type { StageDetail } from "./CascadeTimelineDAG";
+import type { ShapBreakdown } from "./ShapWaterfallPanel";
+import { formatDelayHours, formatDuration, formatFeedTime, formatRiskTier } from "../lib/formatters";
 
 export interface SimulationResult {
   shipment_id: string;
@@ -17,6 +19,8 @@ export interface SimulationResult {
   delta_delay_hours: number;
   delta_breach_probability: number;
   simulated_risk_tier?: string;
+  simulated_stages?: StageDetail[];
+  simulated_shap_explanation?: ShapBreakdown | null;
   effects: { carry: Record<"DWELL" | "TRANSIT", MeasuredEffect> };
 }
 
@@ -123,7 +127,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
               Extra time at each remaining hub
             </label>
             <span className="font-mono font-bold text-[var(--risk-elevated)]">
-              {dwellOffset > 0 ? `+${dwellOffset.toFixed(1)}h` : `${dwellOffset.toFixed(1)}h`}
+              {`${dwellOffset > 0 ? "+" : dwellOffset < 0 ? "-" : ""}${formatDuration(dwellOffset)}`}
             </span>
           </div>
           <p id="dwell-slider-hint" className="text-xs text-[var(--text-muted)] mb-2.5">
@@ -213,7 +217,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             <span>Scenario impact</span>
             {simResult.simulated_risk_tier && (
               <span className="px-2 py-0.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-card)] normal-case">
-                Risk: {simResult.simulated_risk_tier === "NO RISK" ? "On time" : simResult.simulated_risk_tier.charAt(0) + simResult.simulated_risk_tier.slice(1).toLowerCase()}
+                Risk: {formatRiskTier(simResult.simulated_risk_tier)}
               </span>
             )}
           </div>
@@ -258,8 +262,8 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({
             </span>
           </div>
           <p className="text-xs text-[var(--text-muted)]">
-            Speed and stop times are arithmetic. On {simResult.effects.carry.TRANSIT.n_stages.toLocaleString()} past legs, almost
-            all of an earlier delay was still there at the end, so later stages barely win it back here. Busier hubs added
+            Speed and stop times are arithmetic. On {simResult.effects.carry.TRANSIT.n_stages.toLocaleString()} past legs, drivers
+            won back about {Math.max(0, Math.round(-simResult.effects.carry.TRANSIT.hours * 100))}% of an earlier delay per leg. Busier hubs added
             only minutes, so there is no slider for them.
           </p>
         </div>

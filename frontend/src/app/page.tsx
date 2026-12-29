@@ -9,8 +9,8 @@ import type { SimulationResult } from "../components/WhatIfSimulator";
 import { AlertLevel, AlertsMenu } from "../components/AlertsMenu";
 import { RouteMap } from "../components/RouteMap";
 import { StateBanner, UIStateType } from "../components/StateBanner";
-import { apiFetch, ApiError } from "../lib/api";
-import { formatFeedDate, formatFeedTime, formatRoute, formatShipmentId } from "../lib/formatters";
+import { apiFetch, ApiError, errorMessage as messageOf, isAbortError } from "../lib/api";
+import { formatDuration, formatFeedDate, formatFeedTime, formatRoute, formatShipmentId } from "../lib/formatters";
 import { trackEvent } from "../lib/telemetry";
 import {
   Waypoints,
@@ -60,7 +60,7 @@ interface HealthTelemetry {
   stages_per_journey: number;
   in_transit_count: number;
   completed_count: number;
-  brier_score: number;
+  forecast_error_hours: number | null;
   replay_ts: string;
   model_horizon_mae: Record<string, number>;
   alert_levels: AlertLevel[];
@@ -204,7 +204,7 @@ export default function DashboardPage() {
           setHealthData(data);
           setIsBackendOnline(true);
         }
-      } catch (err) {
+      } catch {
         if (isMounted) {
           setIsBackendOnline(false);
         }
@@ -263,7 +263,7 @@ export default function DashboardPage() {
         // Consume one-time URL target so future selections are never overwritten
         hydratedFromUrlRef.current = { shipment: null, horizon: null, stage: null, tab: null };
       }
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
           setUiState("AUTH_401");
@@ -277,7 +277,7 @@ export default function DashboardPage() {
       const asleep = (err instanceof ApiError && err.isProxyError) || performance.now() - startTime > STARTING_NOTICE_MS;
       if (asleep) setIsBackendOnline(false);
       setUiState(asleep ? "ASLEEP" : "ERROR");
-      setErrorMessage(err?.message || "The trip list could not be loaded.");
+      setErrorMessage(messageOf(err, "The trip list could not be loaded."));
     } finally {
       clearTimeout(startingTimer);
       setIsLoadingShipments(false);
@@ -308,7 +308,7 @@ export default function DashboardPage() {
       if (data?.stages && data.stages.length > 0) {
         setSelectedStageSeq((prev) => Math.min(prev, data.stages.length));
       }
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
           setUiState("AUTH_401");
@@ -322,7 +322,7 @@ export default function DashboardPage() {
       const asleep = err instanceof ApiError && err.isProxyError;
       if (asleep) setIsBackendOnline(false);
       setUiState(asleep ? "ASLEEP" : "ERROR");
-      setErrorMessage(err?.message || "The forecast could not be loaded.");
+      setErrorMessage(messageOf(err, "The forecast could not be loaded."));
     } finally {
       setIsLoadingCascade(false);
     }
@@ -358,8 +358,8 @@ export default function DashboardPage() {
         if (!signal.aborted) {
           setShapData(data);
         }
-      } catch (err: any) {
-        if (err?.name === "AbortError" || signal.aborted) {
+      } catch (err) {
+        if (isAbortError(err) || signal.aborted) {
           return;
         }
         // Handled cleanly without console.error triggering Next.js 15 dev overlay
@@ -406,7 +406,7 @@ export default function DashboardPage() {
       setScenario({
         changes: [
           params.speedMult !== 1 && `Driving at ${Math.round(params.speedMult * 100)}% speed`,
-          params.dwellOffset !== 0 && `${params.dwellOffset > 0 ? "+" : ""}${params.dwellOffset.toFixed(1)}h at each hub stop`,
+          params.dwellOffset !== 0 && `${params.dwellOffset > 0 ? "+" : "-"}${formatDuration(params.dwellOffset)} at each hub stop`,
         ]
           .filter(Boolean)
           .join(", "),
@@ -418,18 +418,18 @@ export default function DashboardPage() {
           if (!prev) return null;
           return {
             ...prev,
-            stages: (simResult as any).simulated_stages || prev.stages,
+            stages: simResult.simulated_stages || prev.stages,
             p10_eta_ts: simResult.simulated_p10_eta_ts,
             p50_eta_ts: simResult.simulated_p50_eta_ts,
             p90_eta_ts: simResult.simulated_p90_eta_ts,
             p50_total_delay_hours: simResult.simulated_p50_delay_hours,
             sla_breach_probability: simResult.simulated_sla_breach_probability,
-            risk_tier: (simResult as any).simulated_risk_tier || prev.risk_tier,
+            risk_tier: simResult.simulated_risk_tier || prev.risk_tier,
           };
         });
       }
-      if ((simResult as any).simulated_shap_explanation) {
-        setSimulatedShap((simResult as any).simulated_shap_explanation);
+      if (simResult.simulated_shap_explanation) {
+        setSimulatedShap(simResult.simulated_shap_explanation);
       }
       trackEvent("SIMULATION", "RUN_COUNTERFACTUAL", {
         shipment_id: selectedShipmentId,
@@ -440,7 +440,7 @@ export default function DashboardPage() {
       });
       setUiState("SIMULATION_SUCCESS");
       return simResult;
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
           setUiState("AUTH_401");
@@ -452,7 +452,7 @@ export default function DashboardPage() {
         }
       }
       setUiState("ERROR");
-      setErrorMessage(err?.message || "The scenario could not be calculated.");
+      setErrorMessage(messageOf(err, "The scenario could not be calculated."));
     } finally {
       setIsSimulating(false);
     }
@@ -553,12 +553,12 @@ export default function DashboardPage() {
             </span>
           </div>
 
-          <div className="hidden xl:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3" title="Average squared error of the late-arrival probability (Brier score) on trips the model had not seen. 0 is perfect.">
+          <div className="hidden xl:flex items-center gap-1.5 text-[var(--text-muted)] border-l border-[var(--border-subtle)] pl-3" title="How far the predicted arrival was from the real one, on average, for trips the model had not seen">
             <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-primary)]" aria-hidden="true" />
             <span>
-              Late-risk error:{" "}
+              Average error:{" "}
               <strong className="text-[var(--text-primary)]">
-                {healthData ? healthData.brier_score.toFixed(3) : "Disconnected"}
+                {healthData?.forecast_error_hours ? formatDuration(healthData.forecast_error_hours) : "Unavailable"}
               </strong>
             </span>
           </div>
@@ -612,9 +612,12 @@ export default function DashboardPage() {
         {healthData?.replay_ts && (
           <span
             className="ml-auto pl-3 text-[var(--text-secondary)]"
-            title="Historical feed frozen at this instant. Nothing after it is shown for trucks still on the road."
+            title="Real past trips from the Delhivery feed, paused at this moment as if it were now. These are not live trucks."
           >
-            Replay: {formatFeedDate(healthData.replay_ts)}, {formatFeedTime(healthData.replay_ts).split(", ").pop()}
+            <strong className="font-semibold text-[var(--text-primary)]">Demo on 2018 data</strong>
+            <span className="hidden sm:inline">
+              , paused at {formatFeedDate(healthData.replay_ts)}, {formatFeedTime(healthData.replay_ts).split(", ").pop()}
+            </span>
           </span>
         )}
       </div>
@@ -668,7 +671,6 @@ export default function DashboardPage() {
           <CascadeTimelineDAG
             data={cascadeData}
             selectedStageSeq={selectedStageSeq}
-            inspectionHorizon={inspectionHorizon}
             onSelectStage={(seq) => {
               setSelectedStageSeq(seq);
               trackEvent("DAG_INSPECTION", "SELECT_STAGE", {
@@ -809,9 +811,9 @@ export default function DashboardPage() {
                 </span>
               </div>
               <div className="flex items-center justify-between p-2 rounded bg-[var(--surface-subtle)]">
-                <span className="text-[var(--text-muted)]">Late-risk error</span>
+                <span className="text-[var(--text-muted)]">Average error</span>
                 <span className="text-[var(--text-primary)] font-semibold">
-                  {healthData ? healthData.brier_score.toFixed(3) : "Disconnected"}
+                  {healthData?.forecast_error_hours ? formatDuration(healthData.forecast_error_hours) : "Unavailable"}
                 </span>
               </div>
             </div>

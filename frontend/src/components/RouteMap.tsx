@@ -5,7 +5,7 @@ import { Minus, Plus, RotateCcw } from "lucide-react";
 import type { ShipmentSummary } from "./CohortExplorer";
 import type { StageCascadeData } from "./CascadeTimelineDAG";
 import { apiFetch } from "../lib/api";
-import { formatHubCity, formatHubTitle, formatRoute, formatShipmentId } from "../lib/formatters";
+import { formatHubCity, formatHubTitle, formatRiskTier, formatRoute, formatShipmentId } from "../lib/formatters";
 
 interface Hub {
   node_id: string;
@@ -34,12 +34,12 @@ const PAN_STEP = 60;
 /** A press that moves less than this is a click, not a drag. */
 const DRAG_PX = 4;
 
-const TIERS: { tier: string; label: string; color: string }[] = [
-  { tier: "CRITICAL", label: "Critical", color: "var(--risk-critical)" },
-  { tier: "ELEVATED", label: "Elevated", color: "var(--risk-elevated)" },
-  { tier: "LOW", label: "Low", color: "var(--risk-low)" },
-  { tier: "NO RISK", label: "On time", color: "var(--text-secondary)" },
-];
+const TIERS = [
+  { tier: "CRITICAL", color: "var(--risk-critical)" },
+  { tier: "ELEVATED", color: "var(--risk-elevated)" },
+  { tier: "LOW", color: "var(--risk-low)" },
+  { tier: "NO RISK", color: "var(--text-secondary)" },
+].map((t) => ({ ...t, label: formatRiskTier(t.tier) }));
 const tierRank = (tier: string) => TIERS.findIndex((t) => t.tier === tier);
 
 type Point = [number, number];
@@ -156,6 +156,8 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     drag.current = null;
   };
 
+  // A trip that loads after a failed attempt means the service is back.
+  const hasTrip = cascade !== null;
   useEffect(() => {
     let active = true;
     apiFetch<Hub[]>("/api/hubs")
@@ -164,8 +166,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     return () => {
       active = false;
     };
-    // A trip that loads after a failed attempt means the service is back.
-  }, [cascade === null]);
+  }, [hasTrip]);
 
   const trip = useMemo(() => {
     if (!hubs || !cascade) return null;
@@ -395,7 +396,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         {camera.zoom > 1 && "Drag to move the map. "}
         {note && `${note} `}
         Positions are approximate, from{" "}
-        <a href="https://www.geonames.org" target="_blank" rel="noopener noreferrer" className="underline hover:text-[var(--text-primary)]">
+        <a href="https://www.geonames.org" target="_blank" rel="noopener noreferrer" className="inline-block py-1 -my-1 underline hover:text-[var(--text-primary)]">
           GeoNames
         </a>{" "}
         (CC BY 4.0); lines are not roads.

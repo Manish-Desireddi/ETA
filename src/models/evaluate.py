@@ -43,6 +43,8 @@ from src.models.train import JourneyStore, TrainedModels, load_journeys, save_mo
 
 HORIZONS = (1, 2, 3, 4)
 LIVE_STEP_HOURS = 1.0
+# Remaining delay, early or late, beyond which the typical time was no use to a dispatcher.
+LARGE_MISS_HOURS = 2.0
 # Risk levels a dispatcher can choose to be alerted at.
 ALERT_LEVELS = (0.2, 0.3, 0.45, 0.6)
 # (train quantile, test-end quantile) of departures; the last origin is the headline split.
@@ -158,6 +160,29 @@ def summarize_segments(scores: pl.DataFrame) -> Dict[str, Any]:
     return {"trip_length": by_length, "route_history": by_route}
 
 
+def compare_with_plan(scores: pl.DataFrame) -> Dict[str, Any]:
+    """
+    Paired against simply assuming the typical time. Forecasts of one trip are not independent, so
+    the interval resamples trips. The split shows where the gain comes from.
+    """
+    y, pred = scores["y"].to_numpy(), scores["arrival"].to_numpy()
+    error = np.abs(y - pred)
+    gain = np.abs(y) - error
+    _, trip = np.unique(scores["shipment_id"].to_numpy(), return_inverse=True)
+    total, count = np.bincount(trip, gain), np.bincount(trip)
+    large = np.abs(y) > LARGE_MISS_HOURS
+    worst = np.sort(error)[::-1][:max(1, len(error) // 20)]
+    return {
+        "plan_mae": round(float(np.abs(y).mean()), 3), "served_mae": round(float(error.mean()), 3),
+        "gain_hours": round(float(gain.mean()), 3),
+        "gain_hours_ci95": bootstrap_ci(lambda t, n: t.sum() / n.sum(), total, count),
+        "share_better": round(float((gain > 0).mean()), 3),
+        "large_miss": {"hours": LARGE_MISS_HOURS, "n_forecasts": int(large.sum()), "gain_hours": round(float(gain[large].mean()), 3)},
+        "other": {"n_forecasts": int((~large).sum()), "gain_hours": round(float(gain[~large].mean()), 3)},
+        "error_share_of_worst_5pct": round(float(worst.sum() / error.sum()), 3),
+    }
+
+
 def score_journeys(
     models: TrainedModels, extractor: FeatureExtractor, journeys: JourneyStore, test_df: pl.DataFrame,
     heuristic: NaiveConstantOffsetBaseline,
@@ -265,6 +290,7 @@ def summarize(scores: pl.DataFrame) -> Dict[str, Any]:
     open_mask = scores["already_late"].to_numpy() == 0
     return {
         "horizons": by_horizon,
+        "against_plan": compare_with_plan(scores),
         "overall_late_risk": classifier_metrics(late, prob),
         "undecided_late_risk": classifier_metrics(late[open_mask], prob[open_mask]),
         "reliability": reliability_table(late, prob),
@@ -299,6 +325,8 @@ def run_backtest_origin(origin) -> Dict[str, Any]:
         "train_cutoff_ts": meta["train_cutoff_ts"],
         "n_train_shipments": meta["n_train_shipments"], "n_test_shipments": meta["n_test_shipments"],
         "overall_late_risk": summary["overall_late_risk"],
+        "against_plan": summary["against_plan"],
+        "reliability": summary["reliability"],
         "live": summarize_live(live)["all"],
         "segments": summary["segments"],
         "horizons": {
