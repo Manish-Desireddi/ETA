@@ -1,16 +1,16 @@
 # Pinned: the saved models in data/models are pickles tied to these versions.
 duckdb==1.5.6
 polars==1.43.2
-pandas==3.0.3
+pandas==3.1.2
 pyarrow==25.0.0
 lightgbm==4.7.0
-scikit-learn==1.9.0
-fastapi==0.139.0
-uvicorn==0.51.0
-pydantic==2.13.4
-python-dotenv==1.2.2
+scikit-learn==1.10.0
+fastapi==0.168.5
+uvicorn==0.58.0
+pydantic==2.14.4
+python-dotenv==1.2.5
 prometheus-client==0.27.0
-joblib==1.5.3
-numpy==2.5.1
-pytest==9.1.1
-httpx==0.28.1
+joblib==1.6.0
+numpy==2.5.5
+pytest==9.2.0
+httpx==0.29.0
