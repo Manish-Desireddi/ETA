@@ -12,19 +12,18 @@
   "dependencies": {
     "clsx": "^2.1.1",
     "lucide-react": "^1.96.0",
-    "next": "^15.1.0",
+    "next": "^16.5.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
-    "@eslint/eslintrc": "^3.3.7",
     "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4.3.5",
-    "@types/node": "20.17.6",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.4",
-    "eslint": "^9.39.5",
-    "eslint-config-next": "^15.5.31",
+    "eslint": "^10.17.0",
+    "eslint-config-next": "^16.5.3",
     "postcss": "^8.5.35",
     "tailwindcss": "^4.0.0",
     "typescript": "5.8.2"

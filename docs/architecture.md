@@ -80,7 +80,7 @@ flowchart TD
   - `service.py`: In-memory model caching, ISO-8601 serializing, and calibrated counterfactual rollout engine.
 
 ### 4. Interactive Next.js Presentation Layer (`frontend/`)
-- **Isolation:** Modern Next.js 15 App Router web application with Tailwind CSS v4, SVG-native visualizations, and Lucide icons. Runs as an independent client consuming FastAPI REST contracts via relative `/api/...` proxies.
+- **Isolation:** Modern Next.js 16 App Router web application with Tailwind CSS v4, SVG-native visualizations, and Lucide icons. Runs as an independent client consuming FastAPI REST contracts via relative `/api/...` proxies.
 - **Components:**
   - `CohortExplorer`: Filterable list of active shipments with risk tiers (LOW, ELEVATED, CRITICAL).
   - `CascadeTimelineDAG`: Connected node-edge DAG with $P_{10}\text{--}P_{90}$ uncertainty fan, $\alpha_k$ multipliers, and interactive horizon selector ($s \in \{1, 2, 3, 4\}$).

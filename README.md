@@ -113,7 +113,7 @@ flowchart TD
     end
 
     subgraph PresentationLayer ["Next.js Presentation Control Plane"]
-        Next["Next.js 15 App Router + Tailwind CSS (Port 3000 / Failover 3030)"]
+        Next["Next.js 16 App Router + Tailwind CSS (Port 3000 / Failover 3030)"]
         Monochrome["Monochrome design system with light and dark themes"]
         SafeFetch["Guarded apiFetch (HTML 502/504 Reverse Proxy Defense)"]
         HeaderTelemetry["Dynamic Live Header Telemetry (DuckDB Counts, Brier Score)"]
@@ -268,7 +268,7 @@ The feed has no coordinates. Positions in `data/hub_locations.csv` come from Geo
 
 ### 5.1 Prerequisites
 - Python 3.12+ (the pinned packages need it)
-- Node.js 20+ and npm 9+
+- Node.js 20.9+ and npm 9+
 
 ### 5.2 Environment Setup
 ```bash
@@ -347,7 +347,7 @@ Every push to `main` and every pull request runs the full suite against the raw 
 │   └── report/
 │       ├── technical_report.md         # Markdown Synchronization of Report
 │       └── benchmark_metrics.json      # Machine-Readable Benchmark Results
-├── frontend/                           # Next.js 15 Presentation Control Plane
+├── frontend/                           # Next.js 16 Presentation Control Plane
 │   ├── e2e/                            # Browser Tests (Playwright)
 │   ├── scripts/
 │   │   └── start-frontend.mjs          # Port 3000 to 3030 Auto-Failover Starter
@@ -414,7 +414,7 @@ The repository is pre-configured for deployment on Hugging Face Spaces using the
    git remote add space https://huggingface.co/spaces/<your-username>/<your-space-name>
    git push space main
    ```
-3. The container builds via the root `Dockerfile` (Python 3.12-slim, non-root user `uid=1000`, port `7860`, with OpenMP runtime `libgomp1`) and serves the FastAPI simulation backend with live health checks at `GET /health` and `GET /api/health`.
+3. The container builds via the root `Dockerfile` (Python 3.15-slim, non-root user `uid=1000`, port `7860`, with OpenMP runtime `libgomp1`) and serves the FastAPI simulation backend with live health checks at `GET /health` and `GET /api/health`.
 4. In Space or Cloud settings, configure:
    - `CORS_ALLOWED_ORIGINS`: `https://<your-vercel-domain>.vercel.app,http://localhost:3000` to authorize requests from your Vercel deployment.
 
@@ -422,7 +422,7 @@ The repository is pre-configured for deployment on Hugging Face Spaces using the
 Create a Python web service from this repository with:
 - **Build command:** `pip install -r requirements.txt`
 - **Start command:** `uvicorn src.api.main:app --host 0.0.0.0 --port $PORT --workers 1`
-- **`PYTHON_VERSION`:** `3.12.16`. The variable overrides `.python-version`, and the pinned packages do not install on 3.11.
+- **`PYTHON_VERSION`:** `3.15.3`. The variable overrides `.python-version`, and the pinned packages do not install on 3.11.
 - **`CORS_ALLOWED_ORIGINS`:** your Vercel domain.
 
 A free instance (512 MB, 0.15 CPU) sleeps when idle and takes about a minute to start. The dashboard shows a notice while it starts and loads by itself. Many wake-ups in a short time can make Render answer `429`; opening the service URL in a browser clears that.

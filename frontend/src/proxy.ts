@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
  * Identifies this site to the backend before /api/* is proxied (see rewrites in next.config.mjs).
  * Runs on the server, so BACKEND_API_KEY never reaches the browser.
  */
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const headers = new Headers(request.headers);
   // Visitors must not be able to set these themselves.
   headers.delete("x-api-key");

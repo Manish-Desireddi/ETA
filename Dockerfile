@@ -1,6 +1,6 @@
 # CascadeETA - Production Hugging Face Spaces Dockerfile
 # Authored and engineered by Manish Kumar Desireddi
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # Install system runtime libraries (libgomp1 is required by LightGBM for OpenMP)
 RUN apt-get update && apt-get install -y --no-install-recommends \

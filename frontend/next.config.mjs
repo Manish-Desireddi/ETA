@@ -47,10 +47,6 @@ const devEval = process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : '';
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  eslint: {
-    // CI runs `npm run lint` as its own step.
-    ignoreDuringBuilds: true,
-  },
   env: {
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
     NEXT_PUBLIC_BACKEND_URL: process.env.NEXT_PUBLIC_BACKEND_URL,

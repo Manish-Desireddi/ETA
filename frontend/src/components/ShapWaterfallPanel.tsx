@@ -31,6 +31,44 @@ interface ShapWaterfallPanelProps {
   isSimulated?: boolean;
 }
 
+interface ContributionRowProps {
+  label: string;
+  desc?: string;
+  value: number;
+  span: number;
+  strong?: boolean;
+}
+
+const ContributionRow: React.FC<ContributionRowProps> = ({ label, desc, value, span, strong }) => {
+  const fmt = formatDelayHours(value);
+  const neutral = Math.abs(value) < 0.05;
+  const widthPct = neutral ? 0.8 : Math.max(1.5, (Math.abs(value) / span) * 50);
+  const color = neutral ? "var(--text-muted)" : value > 0 ? "var(--risk-critical)" : "var(--risk-low)";
+  return (
+    <div className={strong ? "pt-3 mt-1 border-t border-[var(--border-subtle)]" : ""}>
+      <div className="flex items-baseline justify-between gap-3">
+        <span className={`text-sm ${strong ? "font-bold text-[var(--text-primary)]" : "font-medium text-[var(--text-secondary)]"}`}>
+          {label}
+        </span>
+        <span className={`text-sm font-mono font-bold shrink-0 ${fmt.colorClass}`}>{fmt.formatted}</span>
+      </div>
+      {desc && <div className="text-xs text-[var(--text-muted)] mb-1" title={desc}>{desc}</div>}
+      <div className="relative h-3 mt-1" role="img" aria-label={`${label}: ${fmt.formatted}`}>
+        <span className="absolute inset-y-1 left-0 right-0 rounded-full bg-[var(--surface-subtle)]" />
+        <span
+          className="absolute inset-y-0.5 rounded-sm transition-all duration-300"
+          style={{
+            background: color,
+            width: `${widthPct}%`,
+            left: value >= 0 ? "50%" : `${50 - widthPct}%`,
+          }}
+        />
+        <span className="absolute inset-y-0 left-1/2 w-px bg-[var(--text-secondary)]" />
+      </div>
+    </div>
+  );
+};
+
 export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
   shapData,
   data,
@@ -187,35 +225,6 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
           Math.abs(finalVal),
           ...waterfallBars.map((x) => Math.abs(x.delta)),
         );
-        const Row = ({ label, desc, value, strong }: { label: string; desc?: string; value: number; strong?: boolean }) => {
-          const fmt = formatDelayHours(value);
-          const neutral = Math.abs(value) < 0.05;
-          const widthPct = neutral ? 0.8 : Math.max(1.5, (Math.abs(value) / span) * 50);
-          const color = neutral ? "var(--text-muted)" : value > 0 ? "var(--risk-critical)" : "var(--risk-low)";
-          return (
-            <div className={strong ? "pt-3 mt-1 border-t border-[var(--border-subtle)]" : ""}>
-              <div className="flex items-baseline justify-between gap-3">
-                <span className={`text-sm ${strong ? "font-bold text-[var(--text-primary)]" : "font-medium text-[var(--text-secondary)]"}`}>
-                  {label}
-                </span>
-                <span className={`text-sm font-mono font-bold shrink-0 ${fmt.colorClass}`}>{fmt.formatted}</span>
-              </div>
-              {desc && <div className="text-xs text-[var(--text-muted)] mb-1" title={desc}>{desc}</div>}
-              <div className="relative h-3 mt-1" role="img" aria-label={`${label}: ${fmt.formatted}`}>
-                <span className="absolute inset-y-1 left-0 right-0 rounded-full bg-[var(--surface-subtle)]" />
-                <span
-                  className="absolute inset-y-0.5 rounded-sm transition-all duration-300"
-                  style={{
-                    background: color,
-                    width: `${widthPct}%`,
-                    left: value >= 0 ? "50%" : `${50 - widthPct}%`,
-                  }}
-                />
-                <span className="absolute inset-y-0 left-1/2 w-px bg-[var(--text-secondary)]" />
-              </div>
-            </div>
-          );
-        };
         return (
           <div className="bg-[var(--surface-base)] p-4 rounded-xl border border-[var(--border-default)] space-y-3">
             <div className="flex items-center justify-between text-xs text-[var(--text-muted)] border-b border-[var(--border-subtle)] pb-2">
@@ -223,12 +232,13 @@ export const ShapWaterfallPanel: React.FC<ShapWaterfallPanelProps> = ({
               <span className="font-semibold uppercase tracking-wider">Effect on stage duration</span>
               <span className="text-[var(--risk-critical)]">pushes later →</span>
             </div>
-            <Row label="Usual overrun for this kind of stage" value={base_value_hours} />
+            <ContributionRow span={span} label="Usual overrun for this kind of stage" value={base_value_hours} />
             {waterfallBars.map((bar) => (
-              <Row key={bar.name} label={bar.name} desc={bar.desc} value={bar.delta} />
+              <ContributionRow key={bar.name} span={span} label={bar.name} desc={bar.desc} value={bar.delta} />
             ))}
-            <Row
+            <ContributionRow
               strong
+              span={span}
               label={isRealized ? "Actual, against typical" : "Expected, against typical"}
               value={finalVal}
             />

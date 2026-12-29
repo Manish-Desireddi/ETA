@@ -476,7 +476,9 @@ export default function DashboardPage() {
     return shipments.find((s) => s.shipment_id === selectedShipmentId);
   }, [shipments, selectedShipmentId]);
 
-  viewRef.current = `${selectedShipmentId}:${inspectionHorizon}`;
+  useEffect(() => {
+    viewRef.current = `${selectedShipmentId}:${inspectionHorizon}`;
+  }, [selectedShipmentId, inspectionHorizon]);
 
   const selectShipment = (id: string) => {
     setSelectedShipmentId(id);
